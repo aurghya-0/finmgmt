@@ -33,6 +33,8 @@ Automatic backups are kept in `~/finmgmt/backups/`.
 - **Savings goals** with contributions and progress
 - **Reports**: monthly summary, category breakdown, net worth, savings rate,
   6-month trend with sparklines, full-year and range reports, balance forecast
+- **PDF monthly reports**: printable statements with summary cards, category
+  breakdowns, budgets, trend and every transaction
 - **CSV import/export** for bank statements
 - **Search, filters and sorting** in the transaction list
 - **Editing everywhere**: transactions, bills and accounts
@@ -72,6 +74,7 @@ finmgmt tui
 | `[` `]` | Previous / next month |
 | `a` | All time (transactions) / show all (bills) |
 | `p` / `P` | Pay bill / post all due bills |
+| `p` | Export the month as a PDF (Reports screen) |
 | `c` | Contribute to goal |
 | `i` | Import a CSV statement |
 | `enter` / `esc` | Submit / cancel a form |
@@ -119,6 +122,7 @@ finmgmt goal rm 1
 
 finmgmt report
 finmgmt report -month 2027-01 -trend 12
+finmgmt report -month 2027-01 -pdf report.pdf
 finmgmt report -year 2027
 finmgmt report -from 2027-01 -to 2027-06
 finmgmt forecast -days 30
@@ -145,6 +149,16 @@ The importer detects the delimiter, finds columns by common header names
 existing transaction (same date, amount, direction and description) are
 skipped, so importing the same statement twice is safe. Use `-sign out|in`
 to force a direction, `-invert` to flip it, and `-dry-run` to preview.
+
+### PDF reports
+
+`finmgmt report -month 2027-01 -pdf report.pdf` writes a printable monthly
+statement: income, expense and net cards, net worth, spending and income by
+category, budgets, the six-month trend and the full transaction list. In the
+TUI, press `p` on the Reports screen to save it under `~/finmgmt/reports/`.
+
+Long reports paginate automatically, with the table header repeated on every
+page and a page number in the footer.
 
 ## Settings
 
@@ -176,6 +190,7 @@ internal/
   db/       SQLite opening and schema migrations
   model/    shared data types
   money/    cents parsing, arithmetic and formatting
+  pdfreport/ monthly PDF report rendering
   store/    all database queries
   tui/      Bubble Tea interface
 ```

@@ -10,6 +10,7 @@ import (
 	"finmgmt/internal/config"
 	"finmgmt/internal/model"
 	"finmgmt/internal/money"
+	"finmgmt/internal/pdfreport"
 	"finmgmt/internal/store"
 )
 
@@ -388,8 +389,12 @@ func cmdReport(args []string) error {
 	fromFlag := fs.String("from", "", "first month of a range (YYYY-MM)")
 	toFlag := fs.String("to", "", "last month of a range (YYYY-MM)")
 	trendN := fs.Int("trend", 6, "months of trend history (0 = off)")
+	pdfOut := fs.String("pdf", "", "write a PDF report to this file (monthly report only)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *pdfOut != "" && (*yearFlag != "" || *fromFlag != "" || *toFlag != "") {
+		return errors.New("report: -pdf exports a single month; use -month instead of -year/-from/-to")
 	}
 	s, err := open()
 	if err != nil {
@@ -421,6 +426,13 @@ func cmdReport(args []string) error {
 		month, err := normMonth(*monthFlag)
 		if err != nil {
 			return err
+		}
+		if *pdfOut != "" {
+			if err := pdfreport.Write(s, month, *pdfOut); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote PDF report for %s to %s\n", monthName(month), *pdfOut)
+			return nil
 		}
 		return reportMonth(s, month, sym, *trendN)
 	}

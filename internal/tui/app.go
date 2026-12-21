@@ -305,7 +305,7 @@ func (a App) help() string {
 	case screenBills:
 		return "j/k move · n new bill · e edit · p pay · P post due · a show all · q quit"
 	case screenReports:
-		return "[ ] change month · q quit"
+		return "[ ] change month · p export PDF · q quit"
 	case screenBudgets:
 		return "j/k move · n new budget · e edit · d delete · [ ] month · q quit"
 	case screenGoals:

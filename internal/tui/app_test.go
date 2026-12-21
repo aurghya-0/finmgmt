@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -335,5 +336,23 @@ func TestCommandPaletteNavigation(t *testing.T) {
 	}
 	if a.screen != screenBills {
 		t.Errorf("screen = %v, want bills", a.screen)
+	}
+}
+
+func TestReportsExportPDF(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FINMGMT_DIR", dir)
+	a := testApp(t)
+	a = send(t, a, "5", "p")
+	if a.isErr {
+		t.Fatalf("pdf export failed: %s", a.status)
+	}
+	path := filepath.Join(dir, "reports", "finmgmt-"+time.Now().Format("2006-01")+".pdf")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read exported pdf: %v", err)
+	}
+	if !strings.HasPrefix(string(data), "%PDF-") {
+		t.Fatalf("exported file is not a PDF")
 	}
 }

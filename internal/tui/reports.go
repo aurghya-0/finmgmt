@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -10,8 +11,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"finmgmt/internal/chart"
+	"finmgmt/internal/config"
 	"finmgmt/internal/model"
 	"finmgmt/internal/money"
+	"finmgmt/internal/pdfreport"
 	"finmgmt/internal/store"
 )
 
@@ -63,6 +66,16 @@ func (m *reportsModel) update(msg tea.KeyMsg, h int) updateResult {
 		m.month = shiftMonth(m.month, 1)
 		m.refresh()
 		return updateResult{status: monthName(m.month)}
+	case "p":
+		dir, err := config.DataDir()
+		if err != nil {
+			return updateResult{status: err.Error(), isErr: true}
+		}
+		path := filepath.Join(dir, "reports", "finmgmt-"+m.month+".pdf")
+		if err := pdfreport.Write(m.store, m.month, path); err != nil {
+			return updateResult{status: err.Error(), isErr: true}
+		}
+		return updateResult{status: "Saved " + path}
 	}
 	return updateResult{}
 }
