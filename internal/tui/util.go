@@ -1,0 +1,320 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"finmgmt/internal/money"
+)
+
+// listChrome is the vertical space a list screen uses for its title, spacing,
+// table header, separator and scroll indicator.
+const listChrome = 5
+
+func pad(s string, w int) string {
+	n := lipgloss.Width(s)
+	if n >= w {
+		return s
+	}
+	return s + strings.Repeat(" ", w-n)
+}
+
+func padLeft(s string, w int) string {
+	n := lipgloss.Width(s)
+	if n >= w {
+		return s
+	}
+	return strings.Repeat(" ", w-n) + s
+}
+
+func truncate(s string, w int) string {
+	if w < 2 {
+		return s
+	}
+	return ansi.Truncate(s, w, "…")
+}
+
+// fitWidth truncates or pads one line to exactly w visible cells.
+func fitWidth(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	n := ansi.StringWidth(s)
+	if n > w {
+		return ansi.Truncate(s, w, "")
+	}
+	if n < w {
+		return s + strings.Repeat(" ", w-n)
+	}
+	return s
+}
+
+// fitLines drops whole lines past the height budget. Safe with styled text.
+func fitLines(s string, h int) string {
+	if h <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > h {
+		lines = lines[:h]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// drawBox frames content in a rounded border exactly width x height cells.
+func drawBox(content string, width, height int) string {
+	if width < 4 || height < 3 {
+		return content
+	}
+	innerW := width - 2
+	innerH := height - 2
+	lines := strings.Split(content, "\n")
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+	}
+	for i := range lines {
+		lines[i] = fitWidth(lines[i], innerW)
+	}
+	for len(lines) < innerH {
+		lines = append(lines, strings.Repeat(" ", innerW))
+	}
+	return stylePanelBorder.Render(strings.Join(lines, "\n"))
+}
+
+// cardData is one summary tile on the dashboard or reports screen.
+type cardData struct {
+	label string
+	value string
+	style lipgloss.Style
+}
+
+func renderCard(c cardData, width int) string {
+	inner := width - 2
+	if inner < 1 {
+		inner = 1
+	}
+	label := truncate(c.label, inner-1)
+	value := truncate(c.value, inner-1)
+	lines := []string{
+		" " + styleMuted.Render(label) + strings.Repeat(" ", max(0, inner-1-lipgloss.Width(label))),
+		" " + c.style.Render(value) + strings.Repeat(" ", max(0, inner-1-lipgloss.Width(value))),
+	}
+	return styleCardBorder.Render(strings.Join(lines, "\n"))
+}
+
+// renderCards lays summary cards out in a row, wrapping to two per row on
+// narrow terminals.
+func renderCards(cards []cardData, width int) string {
+	if len(cards) == 0 {
+		return ""
+	}
+	perRow := len(cards)
+	if width < 64 && perRow > 2 {
+		perRow = 2
+	}
+	const gap = 1
+	cardW := (width - gap*(perRow-1)) / perRow
+	if cardW < 12 {
+		cardW = 12
+	}
+	var rows []string
+	for i := 0; i < len(cards); i += perRow {
+		end := min(i+perRow, len(cards))
+		parts := make([]string, 0, (end-i)*2)
+		for j := i; j < end; j++ {
+			if j > i {
+				parts = append(parts, strings.Repeat(" ", gap))
+			}
+			parts = append(parts, renderCard(cards[j], cardW))
+		}
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, parts...))
+	}
+	return strings.Join(rows, "\n")
+}
+
+// tableCol describes one table column.
+type tableCol struct {
+	Title string
+	Width int
+	Right bool
+}
+
+// tableCells renders plain cells padded to their column widths.
+func tableCells(cells []string, cols []tableCol) string {
+	var b strings.Builder
+	for i, c := range cols {
+		cell := ""
+		if i < len(cells) {
+			cell = cells[i]
+		}
+		cell = truncate(cell, c.Width)
+		if c.Right {
+			b.WriteString(padLeft(cell, c.Width))
+		} else {
+			b.WriteString(pad(cell, c.Width))
+		}
+		if i != len(cols)-1 {
+			b.WriteString("  ")
+		}
+	}
+	return b.String()
+}
+
+func tableHeader(cols []tableCol, width int) string {
+	cells := make([]string, len(cols))
+	for i, c := range cols {
+		cells[i] = c.Title
+	}
+	return styleTableHeader.Render(fitWidth(tableCells(cells, cols), width))
+}
+
+func tableSep(width int) string {
+	return styleMuted.Render(strings.Repeat("─", max(1, width)))
+}
+
+// tableRow renders a row. When selected the whole line is highlighted; else
+// the cell at colorIdx gets color applied.
+func tableRow(cells []string, cols []tableCol, width int, selected bool, colorIdx int, color lipgloss.Style) string {
+	if selected {
+		return styleSelected.Render(fitWidth(tableCells(cells, cols), width))
+	}
+	var b strings.Builder
+	for i, c := range cols {
+		cell := ""
+		if i < len(cells) {
+			cell = cells[i]
+		}
+		cell = truncate(cell, c.Width)
+		if c.Right {
+			cell = padLeft(cell, c.Width)
+		} else {
+			cell = pad(cell, c.Width)
+		}
+		if i == colorIdx {
+			cell = color.Render(cell)
+		}
+		b.WriteString(cell)
+		if i != len(cols)-1 {
+			b.WriteString("  ")
+		}
+	}
+	line := b.String()
+	if w := lipgloss.Width(line); w < width {
+		line += strings.Repeat(" ", width-w)
+	}
+	return line
+}
+
+func bar(value, max int64, width int) string {
+	if max <= 0 || width <= 0 || value <= 0 {
+		return ""
+	}
+	n := int(float64(width) * float64(value) / float64(max))
+	if n < 1 {
+		n = 1
+	}
+	if n > width {
+		n = width
+	}
+	return strings.Repeat("█", n)
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// ensureVisible keeps a list cursor inside its window, adjusting the scroll
+// offset and clamping the cursor to the list bounds.
+func ensureVisible(cursor, offset *int, length, rows int) {
+	if rows < 1 {
+		rows = 1
+	}
+	if *cursor >= length {
+		*cursor = length - 1
+	}
+	if *cursor < 0 {
+		*cursor = 0
+	}
+	if *cursor < *offset {
+		*offset = *cursor
+	}
+	if *cursor >= *offset+rows {
+		*offset = *cursor - rows + 1
+	}
+	if *offset < 0 {
+		*offset = 0
+	}
+}
+
+func monthName(month string) string {
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return month
+	}
+	return t.Format("January 2006")
+}
+
+func shortMonth(month string) string {
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return month
+	}
+	return strings.ToUpper(t.Format("Jan"))
+}
+
+func shiftMonth(month string, delta int) string {
+	if month == "" {
+		month = time.Now().Format("2006-01")
+	}
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return month
+	}
+	return t.AddDate(0, delta, 0).Format("2006-01")
+}
+
+func normalizeDate(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Now().Format("2006-01-02"), nil
+	}
+	for _, layout := range []string{"2006-01-02", "01/02/2006", "2006/01/02", "Jan 2 2006", "Jan 2, 2006"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02"), nil
+		}
+	}
+	return "", fmt.Errorf("invalid date %q (use YYYY-MM-DD)", s)
+}
+
+func signedMoney(cents int64, symbol string) string {
+	if cents > 0 {
+		return "+" + money.Format(cents, symbol)
+	}
+	return money.Format(cents, symbol)
+}
+
+// amountString renders cents without a currency symbol, for form fields.
+func amountString(cents int64) string {
+	return money.Format(cents, "")
+}
+
+func netStyle(cents int64) lipgloss.Style {
+	if cents < 0 {
+		return styleBad
+	}
+	return styleGood
+}
+
+func signedStyled(cents int64, symbol string) string {
+	if cents == 0 {
+		return money.Format(cents, symbol)
+	}
+	return netStyle(cents).Render(signedMoney(cents, symbol))
+}

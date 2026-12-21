@@ -1,0 +1,233 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// Sentinel option values that mean "no value".
+const (
+	optionNone = "(none)"
+	optionAuto = "(auto)"
+	optionAny  = "(any)"
+)
+
+type fieldSpec struct {
+	Label       string
+	Value       string
+	Placeholder string
+	Suggestions []string
+	Options     []string // when non-empty the field is a selector
+}
+
+type field struct {
+	label    string
+	input    textinput.Model
+	options  []string
+	selected int
+}
+
+func (f *field) isSelect() bool { return len(f.options) > 0 }
+
+func (f *field) value() string {
+	if f.isSelect() {
+		if f.selected < 0 || f.selected >= len(f.options) {
+			return ""
+		}
+		switch v := f.options[f.selected]; v {
+		case optionNone, optionAuto, optionAny:
+			return ""
+		default:
+			return v
+		}
+	}
+	return f.input.Value()
+}
+
+// formModel is a small modal form: text inputs and selectors plus enter/esc
+// handling. A form with no fields acts as a yes/no confirmation.
+type formModel struct {
+	title     string
+	fields    []field
+	focus     int
+	err       string
+	onSubmit  func([]string) (string, error)
+	onConfirm func() (string, error)
+	// undo, when set, restores whatever the action removed.
+	undo func() (string, error)
+	// onApp runs at submit time against the live App, for actions that change
+	// UI state (filters, navigation) rather than only the database.
+	onApp func(*App) (string, error)
+}
+
+func newForm(title string, specs []fieldSpec, onSubmit func([]string) (string, error)) *formModel {
+	f := &formModel{title: title, onSubmit: onSubmit}
+	for _, sp := range specs {
+		fl := field{label: sp.Label}
+		if len(sp.Options) > 0 {
+			fl.options = sp.Options
+			for i, o := range sp.Options {
+				if strings.EqualFold(o, sp.Value) {
+					fl.selected = i
+					break
+				}
+			}
+		} else {
+			ti := textinput.New()
+			ti.Placeholder = sp.Placeholder
+			ti.CharLimit = 200
+			ti.Prompt = ""
+			ti.SetValue(sp.Value)
+			if len(sp.Suggestions) > 0 {
+				ti.ShowSuggestions = true
+				ti.SetSuggestions(sp.Suggestions)
+			}
+			fl.input = ti
+		}
+		f.fields = append(f.fields, fl)
+	}
+	f.focusFirstText()
+	return f
+}
+
+func newConfirm(title string, onConfirm func() (string, error)) *formModel {
+	return &formModel{title: title, onConfirm: onConfirm}
+}
+
+func (f *formModel) focusFirstText() {
+	for i := range f.fields {
+		if !f.fields[i].isSelect() {
+			f.fields[i].input.Focus()
+			f.focus = i
+			return
+		}
+	}
+}
+
+func (f *formModel) moveFocus(delta int) {
+	if len(f.fields) == 0 {
+		return
+	}
+	if !f.fields[f.focus].isSelect() {
+		f.fields[f.focus].input.Blur()
+	}
+	f.focus = (f.focus + delta + len(f.fields)) % len(f.fields)
+	if !f.fields[f.focus].isSelect() {
+		f.fields[f.focus].input.Focus()
+		f.fields[f.focus].input.CursorEnd()
+	}
+}
+
+func (f *formModel) cycleOption(delta int) {
+	fl := &f.fields[f.focus]
+	if !fl.isSelect() {
+		return
+	}
+	fl.selected = (fl.selected + delta + len(fl.options)) % len(fl.options)
+}
+
+func (f *formModel) update(msg tea.Msg) tea.Cmd {
+	if k, ok := msg.(tea.KeyMsg); ok && len(f.fields) > 0 {
+		switch k.String() {
+		case "tab", "down":
+			f.moveFocus(1)
+			return nil
+		case "shift+tab", "up":
+			f.moveFocus(-1)
+			return nil
+		}
+		if f.fields[f.focus].isSelect() {
+			switch k.String() {
+			case "left", "h":
+				f.cycleOption(-1)
+			case "right", "l":
+				f.cycleOption(1)
+			}
+			// Printable keys do not edit a selector.
+			return nil
+		}
+	}
+	if len(f.fields) == 0 {
+		return nil
+	}
+	var cmd tea.Cmd
+	f.fields[f.focus].input, cmd = f.fields[f.focus].input.Update(msg)
+	return cmd
+}
+
+func (f *formModel) values() []string {
+	values := make([]string, len(f.fields))
+	for i := range f.fields {
+		values[i] = f.fields[i].value()
+	}
+	return values
+}
+
+func (f *formModel) submit() (string, error) {
+	if f.onConfirm != nil {
+		return f.onConfirm()
+	}
+	return f.onSubmit(f.values())
+}
+
+func (f *formModel) view(w int) string {
+	boxW := w
+	if boxW > 72 {
+		boxW = 72
+	}
+	if boxW < 32 {
+		boxW = 32
+	}
+	innerW := boxW - 2
+	inputW := innerW - 4
+	if inputW < 8 {
+		inputW = 8
+	}
+
+	lines := []string{styleTitle.Render(f.title), ""}
+	if len(f.fields) == 0 {
+		lines = append(lines, "Press enter to confirm, esc to cancel.")
+	}
+	for i := range f.fields {
+		if !f.fields[i].isSelect() {
+			f.fields[i].input.Width = inputW
+		}
+	}
+	for i, fl := range f.fields {
+		marker := "  "
+		labelStyle := styleLabel
+		if i == f.focus {
+			marker = "▸ "
+			labelStyle = styleAccentLabel
+		}
+		lines = append(lines, marker+labelStyle.Render(fl.label))
+		if fl.isSelect() {
+			val := truncate(fl.options[fl.selected], inputW)
+			arrow := styleMuted
+			if i == f.focus {
+				arrow = styleAccentLabel
+			}
+			lines = append(lines, "  "+arrow.Render("‹")+" "+val+" "+arrow.Render("›"))
+		} else {
+			lines = append(lines, "  "+fl.input.View())
+		}
+		if i != len(f.fields)-1 {
+			lines = append(lines, "")
+		}
+	}
+	if f.err != "" {
+		lines = append(lines, "", styleErr.Render(f.err))
+	}
+	lines = append(lines, "", styleHelp.Render("tab next · ←/→ change option · enter save · esc cancel"))
+	boxed := drawBox(strings.Join(lines, "\n"), boxW, len(lines)+2)
+	if left := (w - boxW) / 2; left > 0 {
+		parts := strings.Split(boxed, "\n")
+		for i := range parts {
+			parts[i] = strings.Repeat(" ", left) + parts[i]
+		}
+		boxed = strings.Join(parts, "\n")
+	}
+	return boxed
+}

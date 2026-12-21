@@ -1,0 +1,6 @@
+finmgmt.exe
+*.exe
+*.db
+*.db-shm
+*.db-wal
+dist/

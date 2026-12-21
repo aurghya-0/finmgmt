@@ -1,0 +1,310 @@
+// Package csvio imports bank CSV statements and exports transactions.
+package csvio
+
+import (
+	"encoding/csv"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"finmgmt/internal/model"
+	"finmgmt/internal/money"
+	"finmgmt/internal/store"
+)
+
+// ImportOptions controls how a statement is interpreted.
+type ImportOptions struct {
+	AccountID int64
+	Sign      string // "auto" (default), "out" or "in"
+	Invert    bool
+	DryRun    bool
+}
+
+// ImportResult summarises an import run.
+type ImportResult struct {
+	Imported int
+	Skipped  int // duplicates
+	Failed   int
+	Errors   []string
+}
+
+type columns struct {
+	date, description, amount, debit, credit, category int
+}
+
+func (c columns) ok() bool {
+	return c.date >= 0 && (c.amount >= 0 || c.debit >= 0 || c.credit >= 0)
+}
+
+var aliases = map[string][]string{
+	"date":        {"date", "transaction date", "posted date", "posting date", "value date", "book date"},
+	"description": {"description", "payee", "memo", "name", "details", "narrative", "transaction"},
+	"amount":      {"amount", "value", "transaction amount"},
+	"debit":       {"debit", "withdrawal", "withdrawals", "money out", "paid out"},
+	"credit":      {"credit", "deposit", "deposits", "money in", "paid in"},
+	"category":    {"category", "categories"},
+}
+
+func normalizeHeader(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", " ")
+	s = strings.ReplaceAll(s, "-", " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func matchColumn(header []string, kind string) int {
+	for i, h := range header {
+		for _, alias := range aliases[kind] {
+			if h == alias {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func mapColumns(header []string) columns {
+	return columns{
+		date:        matchColumn(header, "date"),
+		description: matchColumn(header, "description"),
+		amount:      matchColumn(header, "amount"),
+		debit:       matchColumn(header, "debit"),
+		credit:      matchColumn(header, "credit"),
+		category:    matchColumn(header, "category"),
+	}
+}
+
+func sniffDelimiter(data string) rune {
+	line := data
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	best, bestCount := ',', 0
+	for _, d := range []rune{',', ';', '\t'} {
+		if n := strings.Count(line, string(d)); n > bestCount {
+			best, bestCount = d, n
+		}
+	}
+	return best
+}
+
+var dateLayouts = []string{
+	"2006-01-02", "2006/01/02", "01/02/2006", "1/2/2006",
+	"02-01-2006", "2 Jan 2006", "Jan 2, 2006", "Jan 2 2006", "02.01.2006",
+}
+
+func parseDate(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	for _, layout := range dateLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02"), nil
+		}
+	}
+	return "", fmt.Errorf("unrecognized date %q", s)
+}
+
+// parseAmount reads a statement amount, tolerating currency symbols, thousands
+// separators, decimal commas and accounting-style parentheses for negatives.
+func parseAmount(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	neg := false
+	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		neg = true
+		s = s[1 : len(s)-1]
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' || r == '.' || r == ',' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	raw := b.String()
+	if raw == "" {
+		return 0, fmt.Errorf("unrecognized amount %q", s)
+	}
+	if strings.Contains(raw, ",") && !strings.Contains(raw, ".") {
+		if i := strings.LastIndex(raw, ","); len(raw)-i-1 == 2 {
+			raw = raw[:i] + "." + raw[i+1:]
+		}
+	}
+	v, err := money.Parse(raw)
+	if err != nil {
+		return 0, fmt.Errorf("unrecognized amount %q", s)
+	}
+	if neg {
+		v = -v
+	}
+	return v, nil
+}
+
+func cell(row []string, i int) string {
+	if i < 0 || i >= len(row) {
+		return ""
+	}
+	return row[i]
+}
+
+// Import reads a bank statement and adds its rows to account. Rows that match
+// an existing transaction (same date, amount, direction and description) are
+// skipped.
+func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptions) (ImportResult, error) {
+	var res ImportResult
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return res, err
+	}
+	reader := csv.NewReader(strings.NewReader(string(data)))
+	reader.Comma = sniffDelimiter(string(data))
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil {
+		return res, err
+	}
+	if len(records) == 0 {
+		return res, fmt.Errorf("empty CSV file")
+	}
+
+	header := make([]string, len(records[0]))
+	for i, h := range records[0] {
+		header[i] = normalizeHeader(h)
+	}
+	cols := mapColumns(header)
+	rows := records[1:]
+	if !cols.ok() {
+		// No recognizable header: assume date, description, amount columns.
+		cols = columns{date: 0, description: 1, amount: 2, debit: -1, credit: -1, category: -1}
+		rows = records
+		if !cols.ok() {
+			return res, fmt.Errorf("could not find date/amount columns (header row expected)")
+		}
+	}
+
+	sign := opts.Sign
+	if sign == "" {
+		sign = "auto"
+	}
+	for i, row := range rows {
+		rowNum := i + 2
+		if i == 0 && len(rows) == len(records) {
+			rowNum = i + 1
+		}
+		date, err := parseDate(cell(row, cols.date))
+		if err != nil {
+			res.Failed++
+			if len(res.Errors) < 10 {
+				res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
+			}
+			continue
+		}
+		desc := strings.TrimSpace(cell(row, cols.description))
+
+		var amount int64
+		direction := "out"
+		if cols.amount >= 0 {
+			v, err := parseAmount(cell(row, cols.amount))
+			if err != nil {
+				res.Failed++
+				if len(res.Errors) < 10 {
+					res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
+				}
+				continue
+			}
+			if v == 0 {
+				continue
+			}
+			if v < 0 {
+				direction = "out"
+				amount = -v
+			} else {
+				direction = "in"
+				amount = v
+			}
+			switch sign {
+			case "out":
+				direction = "out"
+			case "in":
+				direction = "in"
+			}
+		} else {
+			debit, _ := parseAmount(cell(row, cols.debit))
+			credit, _ := parseAmount(cell(row, cols.credit))
+			switch {
+			case debit != 0:
+				direction, amount = "out", abs(debit)
+			case credit != 0:
+				direction, amount = "in", abs(credit)
+			default:
+				continue
+			}
+		}
+		if opts.Invert {
+			if direction == "in" {
+				direction = "out"
+			} else {
+				direction = "in"
+			}
+		}
+
+		var catID *int64
+		if name := strings.TrimSpace(cell(row, cols.category)); name != "" {
+			if c, err := s.CategoryByName(name); err == nil {
+				catID = &c.ID
+			}
+		}
+
+		exists, err := s.TransactionExists(account.ID, date, amount, direction, desc)
+		if err != nil {
+			return res, err
+		}
+		if exists {
+			res.Skipped++
+			continue
+		}
+		if opts.DryRun {
+			res.Imported++
+			continue
+		}
+		if _, err := s.AddTransaction(model.NewTransaction{
+			AccountID: account.ID, CategoryID: catID, Amount: amount,
+			Direction: direction, Description: desc, Date: date,
+		}); err != nil {
+			res.Failed++
+			if len(res.Errors) < 10 {
+				res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
+			}
+			continue
+		}
+		res.Imported++
+	}
+	return res, nil
+}
+
+// Export writes transactions as CSV with amounts in major units.
+func Export(w io.Writer, txs []model.Transaction) error {
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"date", "account", "category", "direction", "amount", "description", "notes"}); err != nil {
+		return err
+	}
+	for _, t := range txs {
+		amount := strconv.FormatInt(t.Amount/100, 10) + "." + fmt.Sprintf("%02d", t.Amount%100)
+		if err := cw.Write([]string{
+			t.Date, t.AccountName, t.CategoryName, t.Direction, amount, t.Description, t.Notes,
+		}); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func abs(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
