@@ -1,6 +1,6 @@
 package store
 
-import "finmgmt/internal/model"
+import "github.com/aurghya-0/finmgmt/internal/model"
 
 // SetBudget creates or updates the monthly budget for a category.
 func (s *Store) SetBudget(categoryID, amount int64) error {

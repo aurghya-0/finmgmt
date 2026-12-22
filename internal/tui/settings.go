@@ -7,10 +7,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"finmgmt/internal/backup"
-	"finmgmt/internal/config"
-	"finmgmt/internal/money"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/backup"
+	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 type settingItem struct {

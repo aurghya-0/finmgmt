@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"finmgmt/internal/db"
-	"finmgmt/internal/model"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 func testStore(t *testing.T) *store.Store {
@@ -148,4 +148,38 @@ func TestExport(t *testing.T) {
 	if buf.String() != want {
 		t.Errorf("export = %q, want %q", buf.String(), want)
 	}
+}
+
+func FuzzParseAmount(f *testing.F) {
+	for _, s := range []string{
+		"", "-4.50", "1,234.56", "(45.00)", "$12.50", "12,50", "1.234,56", "abc", "1,234",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = parseAmount(s)
+	})
+}
+
+func FuzzParseDate(f *testing.F) {
+	for _, s := range []string{
+		"2027-01-05", "01/05/2027", "5 Jan 2027", "Jan 5, 2027", "02.01.2027", "", "bad",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = parseDate(s)
+	})
+}
+
+func FuzzSniffDelimiter(f *testing.F) {
+	for _, s := range []string{"", "a,b,c", "a;b;c", "a\tb\tc", "a,b;c", "no-delimiter"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		d := sniffDelimiter(s)
+		if d != ',' && d != ';' && d != '\t' {
+			t.Fatalf("sniffDelimiter(%q) = %q", s, d)
+		}
+	})
 }

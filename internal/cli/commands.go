@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"finmgmt/internal/config"
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/pdfreport"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/pdfreport"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 func cmdInit() error {

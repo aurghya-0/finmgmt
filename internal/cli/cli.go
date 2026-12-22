@@ -7,11 +7,12 @@ import (
 	"io"
 	"strings"
 
-	"finmgmt/internal/backup"
-	"finmgmt/internal/config"
-	"finmgmt/internal/db"
-	"finmgmt/internal/store"
-	"finmgmt/internal/tui"
+	"github.com/aurghya-0/finmgmt/internal/backup"
+	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/tui"
+	"github.com/aurghya-0/finmgmt/internal/version"
 )
 
 // Run dispatches a finmgmt command.
@@ -58,6 +59,13 @@ func Run(args []string) error {
 		return cmdConfig(args[1:])
 	case "db":
 		return cmdDB(args[1:])
+	case "version", "--version", "-v":
+		fmt.Printf("finmgmt %s\n", version.String())
+		return nil
+	case "completion":
+		return cmdCompletion(args[1:])
+	case "doctor":
+		return cmdDoctor()
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -82,7 +90,7 @@ func open() (*store.Store, error) {
 		d.Close()
 		return nil, err
 	}
-	backup.AutoOnce(d) // best effort
+	_, _ = backup.AutoOnce(d) // best effort
 	return s, nil
 }
 
@@ -179,6 +187,10 @@ Usage:
   finmgmt backup [list|create|restore <file|latest>]
   finmgmt config [get|set] ...
   finmgmt db path                  print the database location
+  finmgmt version                  print version, commit and build date
+  finmgmt doctor                   check the database and backup locations
+  finmgmt completion bash|zsh|fish|powershell
+                                   print shell completion script
 
 Data lives in ~/finmgmt/finmgmt.db (override the folder with FINMGMT_DIR).
 Backups are kept in ~/finmgmt/backups (automatic, once a day, last 14 kept).

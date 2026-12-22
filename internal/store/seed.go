@@ -26,7 +26,7 @@ func (s *Store) Seed() error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	for _, c := range defaultCategories {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO categories(name, kind) VALUES(?, ?)`, c.name, c.kind); err != nil {

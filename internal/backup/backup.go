@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/config"
 )
 
 // keep is how many automatic snapshots are retained.
@@ -25,7 +25,11 @@ func Dir() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(data, "backups")
-	return dir, os.MkdirAll(dir, 0o755)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(dir, 0o700)
+	return dir, nil
 }
 
 // Create writes a consistent snapshot with SQLite's VACUUM INTO and prunes old
@@ -35,12 +39,22 @@ func Create(db *sql.DB) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := "finmgmt-" + time.Now().Format("20060102-150405") + ".db"
-	path := filepath.Join(dir, name)
+	stamp := time.Now().Format("20060102-150405")
+	path := filepath.Join(dir, "finmgmt-"+stamp+".db")
+	if _, err := os.Stat(path); err == nil {
+		for i := 2; ; i++ {
+			candidate := filepath.Join(dir, fmt.Sprintf("finmgmt-%s_%d.db", stamp, i))
+			if _, err := os.Stat(candidate); os.IsNotExist(err) {
+				path = candidate
+				break
+			}
+		}
+	}
 	quoted := strings.ReplaceAll(filepath.ToSlash(path), "'", "''")
 	if _, err := db.Exec(`VACUUM INTO '` + quoted + `'`); err != nil {
 		return "", err
 	}
+	_ = os.Chmod(path, 0o600)
 	prune(dir)
 	return path, nil
 }
@@ -138,10 +152,11 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
+	_ = out.Chmod(0o600)
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
 		return err

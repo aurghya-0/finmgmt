@@ -68,7 +68,11 @@ go build -o finmgmt .
 ./finmgmt
 ```
 
-On Windows the binary is `finmgmt.exe`.
+On Windows the binary is `finmgmt.exe`. With Go installed you can also:
+
+```sh
+go install github.com/aurghya-0/finmgmt@latest
+```
 
 The first run creates `~/finmgmt/finmgmt.db` and seeds common categories and a Cash account. Set `FINMGMT_DIR` to keep the data somewhere else.
 
@@ -164,6 +168,10 @@ finmgmt backup restore latest
 finmgmt config set currency INR
 finmgmt config set default_account Checking
 finmgmt db path
+
+finmgmt version
+finmgmt doctor
+finmgmt completion bash|zsh|fish|powershell
 ```
 
 </details>
@@ -210,6 +218,7 @@ internal/
   pdfreport/  monthly PDF report rendering
   store/      all database queries
   tui/        Bubble Tea interface
+  version/    build metadata injected at release time
 ```
 
 ## Development
@@ -217,6 +226,23 @@ internal/
 ```sh
 go vet ./...
 go test ./...
+go test -race -shuffle=on ./...
+golangci-lint run
+govulncheck ./...
+```
+
+The same tasks (plus coverage, builds, screenshots and release checks) are available through `Taskfile.yml`:
+
+```sh
+task install:tools         # golangci-lint and govulncheck
+task build                 # trimpath build for the current platform
+task test                  # tests
+task cover                 # coverage profile and summary
+task lint                  # golangci-lint
+task vuln                  # govulncheck
+task fmt:check             # gofmt check
+task screenshots           # regenerate the README SVGs
+task release:snapshot      # local GoReleaser snapshot build
 ```
 
 The README screenshots are generated from the real TUI rendering:
@@ -225,4 +251,6 @@ The README screenshots are generated from the real TUI rendering:
 go run ./tools/screenshots
 ```
 
-CI runs vet, tests and build on Linux, Windows and macOS (`.github/workflows/ci.yml`). Releases are built with GoReleaser (`.goreleaser.yaml`).
+The version, commit and build date are injected with `-ldflags` at release time (`finmgmt version`), and `go build` without them falls back to `dev` plus VCS info.
+
+CI runs gofmt, `go mod tidy`, vet, tests (with the race detector on Linux), golangci-lint, govulncheck, builds on Linux, Windows and macOS, and a GoReleaser snapshot (`.github/workflows/ci.yml`). Pushing a `v*` tag runs GoReleaser to publish the release (`.github/workflows/release.yml`).

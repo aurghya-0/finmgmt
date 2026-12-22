@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
 )
 
 // ErrNotFound is returned when a named or numbered record does not exist.

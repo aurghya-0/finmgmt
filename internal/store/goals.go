@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/model"
 )
 
 // AddGoal creates a savings goal and returns its ID.

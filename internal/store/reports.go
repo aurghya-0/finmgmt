@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"time"
 
-	"finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/model"
 )
 
 var sqlErrNoRows = sql.ErrNoRows

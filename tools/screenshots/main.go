@@ -17,10 +17,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
-	"finmgmt/internal/db"
-	"finmgmt/internal/model"
-	"finmgmt/internal/store"
-	"finmgmt/internal/tui"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/tui"
 )
 
 func main() {

@@ -10,12 +10,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"finmgmt/internal/chart"
-	"finmgmt/internal/config"
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/pdfreport"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/chart"
+	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/pdfreport"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 type reportsModel struct {
@@ -99,10 +99,10 @@ func (m *reportsModel) categoryLines(b *strings.Builder, title string, items []m
 		barW = 40
 	}
 	for _, c := range items {
-		b.WriteString(fmt.Sprintf("%s %s %s\n",
+		fmt.Fprintf(b, "%s %s %s\n",
 			pad(truncate(c.Category, 16), 16),
 			padLeft(money.Format(c.Total, m.sym), 12),
-			st.Render(bar(c.Total, maxTotal, barW))))
+			st.Render(bar(c.Total, maxTotal, barW)))
 	}
 }
 

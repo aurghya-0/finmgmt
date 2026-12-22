@@ -78,3 +78,21 @@ func TestKnown(t *testing.T) {
 		t.Error("XYZ should not be known")
 	}
 }
+
+func FuzzParse(f *testing.F) {
+	for _, s := range []string{"12.50", "1,234.56", "$99.99", "12+4.50", "(1+2)*3", "-5", "1/0", "", "abc", "."} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = Parse(s)
+	})
+}
+
+func FuzzEval(f *testing.F) {
+	for _, s := range []string{"", "1", "1+2", "(1+2)*3", "1/0", "2*(3.25-1)", "1.2.3", "((((1))))"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = Eval(s)
+	})
+}

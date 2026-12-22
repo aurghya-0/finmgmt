@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/model"
 )
 
 // errInvalid marks bad user input.
@@ -180,7 +180,7 @@ func (s *Store) PayBill(id int64, paidOn string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	row := tx.QueryRow(`SELECT`+billColumns+` WHERE b.id = ?`, id)
 	b, err := scanBill(row.Scan)

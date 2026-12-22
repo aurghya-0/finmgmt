@@ -7,9 +7,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 type billsModel struct {

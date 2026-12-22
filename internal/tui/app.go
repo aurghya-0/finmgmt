@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"finmgmt/internal/backup"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/backup"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 type screen int

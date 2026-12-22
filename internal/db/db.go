@@ -4,6 +4,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
@@ -33,5 +34,14 @@ func Open(path string) (*sql.DB, error) {
 		sqldb.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	secureFiles(path)
 	return sqldb, nil
+}
+
+// secureFiles restricts the database and its WAL sidecars to the current user.
+// Permission failures are ignored on filesystems that do not support them.
+func secureFiles(path string) {
+	_ = os.Chmod(path, 0o600)
+	_ = os.Chmod(path+"-wal", 0o600)
+	_ = os.Chmod(path+"-shm", 0o600)
 }

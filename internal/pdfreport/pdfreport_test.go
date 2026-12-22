@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"finmgmt/internal/db"
-	"finmgmt/internal/model"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 func testStore(t *testing.T) *store.Store {

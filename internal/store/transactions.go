@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/model"
 )
 
 // TransactionFilter narrows a transaction listing. Zero values mean "any".
@@ -135,7 +135,7 @@ func (s *Store) AddTransfer(fromID, toID int64, amount int64, date, notes string
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	group := fmt.Sprintf("tr-%d", time.Now().UnixNano())
 	entries := []struct {

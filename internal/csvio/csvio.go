@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 // ImportOptions controls how a statement is interpreted.
@@ -204,7 +204,7 @@ func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptio
 		desc := strings.TrimSpace(cell(row, cols.description))
 
 		var amount int64
-		direction := "out"
+		var direction string
 		if cols.amount >= 0 {
 			v, err := parseAmount(cell(row, cols.amount))
 			if err != nil {

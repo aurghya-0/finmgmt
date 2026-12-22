@@ -9,10 +9,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"finmgmt/internal/db"
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 func testApp(t *testing.T) App {

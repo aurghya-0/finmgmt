@@ -1,0 +1,1023 @@
+package cli
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/version"
+)
+
+func run(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	return runCaptured(t, func() error { return Run(args) })
+}
+
+func runCaptured(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+
+	runErr := fn()
+	w.Close()
+	out, readErr := io.ReadAll(r)
+	r.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return string(out), runErr
+}
+
+func setupCLI(t *testing.T) {
+	t.Helper()
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+}
+
+func initCLI(t *testing.T) {
+	t.Helper()
+	setupCLI(t)
+	if _, err := run(t, "init"); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+}
+
+func openTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	path, err := config.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return store.New(d)
+}
+
+func wantErr(t *testing.T, err error, substr string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error containing %q, got nil", substr)
+	}
+	if !strings.Contains(err.Error(), substr) {
+		t.Errorf("error = %q, want it to contain %q", err, substr)
+	}
+}
+
+func wantContains(t *testing.T, out string, subs ...string) {
+	t.Helper()
+	for _, sub := range subs {
+		if !strings.Contains(out, sub) {
+			t.Errorf("output %q does not contain %q", out, sub)
+		}
+	}
+}
+
+func TestRunHelpAndUnknownCommand(t *testing.T) {
+	out, err := run(t, "help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "finmgmt - personal finance manager", "finmgmt version", "finmgmt doctor", "finmgmt completion")
+
+	for _, arg := range []string{"-h", "--help"} {
+		if _, err := run(t, arg); err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+	}
+
+	_, err = run(t, "nope")
+	wantErr(t, err, "unknown command")
+}
+
+func TestVersionCommand(t *testing.T) {
+	oldV, oldC, oldD := version.Version, version.Commit, version.Date
+	t.Cleanup(func() { version.Version, version.Commit, version.Date = oldV, oldC, oldD })
+	version.Version, version.Commit, version.Date = "0.1.0", "abcdef123456", "2026-12-22T10:00:00Z"
+
+	want := "finmgmt v0.1.0 (abcdef1, 2026-12-22)"
+	for _, arg := range []string{"version", "--version", "-v"} {
+		out, err := run(t, arg)
+		if err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+		if strings.TrimSpace(out) != want {
+			t.Errorf("%s output = %q, want %q", arg, strings.TrimSpace(out), want)
+		}
+	}
+}
+
+func TestCompletionCommand(t *testing.T) {
+	cases := map[string]string{
+		"bash":       "complete -F _finmgmt_completions finmgmt",
+		"zsh":        "#compdef finmgmt",
+		"fish":       "complete -c finmgmt",
+		"powershell": "Register-ArgumentCompleter",
+		"pwsh":       "Register-ArgumentCompleter",
+	}
+	for shell, want := range cases {
+		out, err := run(t, "completion", shell)
+		if err != nil {
+			t.Errorf("%s: %v", shell, err)
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("%s completion missing %q", shell, want)
+		}
+	}
+	if _, err := run(t, "completion"); err == nil {
+		t.Error("completion without shell should fail")
+	}
+	_, err := run(t, "completion", "tcsh")
+	wantErr(t, err, "unknown shell")
+}
+
+func TestInitAndDoctor(t *testing.T) {
+	setupCLI(t)
+	out, err := run(t, "init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Database ready at", "account(s)", "currency USD")
+
+	path, err := config.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database not created: %v", err)
+	}
+
+	out, err = run(t, "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "finmgmt ", "database", path, "(ok)", "backups", "records", "currency")
+}
+
+func TestAccountCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "account", "add", "-name", "Checking", "-type", "checking", "-balance", "2500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added account", "Checking", "$2,500.00")
+
+	s := openTestStore(t)
+	acc, err := s.AccountByName("Checking")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.OpeningBalance != 250_000 {
+		t.Errorf("opening balance = %d, want 250000", acc.OpeningBalance)
+	}
+
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Checking", "checking", "$2,500.00", "Total:")
+
+	out, err = run(t, "account", "edit", "Checking", "-name", "Main Checking", "-type", "savings", "-balance", "3000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Updated account", "Main Checking", "savings", "$3,000.00")
+
+	out, err = run(t, "account", "rm", "Main Checking")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted account")
+
+	if _, err := run(t, "account", "add"); err == nil {
+		t.Error("account add without -name should fail")
+	}
+	_, err = run(t, "account", "add", "-name", "Bad", "-balance", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "account", "rm")
+	wantErr(t, err, "required")
+	_, err = run(t, "account", "rm", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "account", "rm", "999")
+	wantErr(t, err, "no account with id")
+	_, err = run(t, "account", "bogus")
+	wantErr(t, err, "unknown account subcommand")
+}
+
+func TestCategoryCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "category", "add", "-name", "Travel", "-kind", "expense")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added expense category", "Travel")
+
+	out, err = run(t, "category", "add", "-name", "Bonus", "-kind", "income")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added income category")
+
+	out, err = run(t, "category", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Travel", "Bonus")
+
+	if _, err := run(t, "category", "add"); err == nil {
+		t.Error("category add without -name should fail")
+	}
+	_, err = run(t, "category", "add", "-name", "Bad", "-kind", "other")
+	wantErr(t, err, "kind must be")
+	_, err = run(t, "category", "rm")
+	wantErr(t, err, "required")
+	_, err = run(t, "category", "rm", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "category", "rm", "999")
+	wantErr(t, err, "no category with id")
+	_, err = run(t, "category", "bogus")
+	wantErr(t, err, "unknown category subcommand")
+
+	out, err = run(t, "category", "rm", "Travel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted category")
+}
+
+func TestTransactionCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "add", "-amount", "12.50", "-desc", "Coffee", "-account", "Cash", "-category", "Dining", "-date", "2027-01-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added transaction #1", "-$12.50", "Coffee", "2027-01-15")
+
+	out, err = run(t, "add", "-amount", "3200", "-desc", "Salary", "-account", "Cash", "-category", "Salary", "-in", "-date", "2027-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added transaction #2", "+$3,200.00", "Salary")
+
+	out, err = run(t, "list", "-month", "2027-01", "-search", "coffee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Coffee", "-$12.50", "1 transaction(s)")
+
+	out, err = run(t, "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "2 transaction(s)", "in $3,200.00", "out $12.50", "net +$3,187.50")
+
+	out, err = run(t, "list", "-month", "2027-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No transactions.")
+
+	out, err = run(t, "edit", "1", "-desc", "Tea", "-amount", "15", "-category", "Groceries", "-date", "2027-01-16", "-notes", "hot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Updated transaction #1", "-$15.00", "Tea", "2027-01-16")
+
+	s := openTestStore(t)
+	tx, err := s.TransactionByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.Description != "Tea" || tx.Amount != 1500 || tx.Date != "2027-01-16" || tx.Notes != "hot" {
+		t.Errorf("updated transaction = %+v", tx)
+	}
+
+	if _, err := run(t, "list", "-month", "bad"); err == nil {
+		t.Error("list with bad month should fail")
+	}
+	_, err = run(t, "list", "-direction", "sideways")
+	wantErr(t, err, "direction must be")
+	_, err = run(t, "list", "-account", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "list", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "list", "-from", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "add")
+	wantErr(t, err, "-amount is required")
+	_, err = run(t, "add", "-amount", "10")
+	wantErr(t, err, "-account is required")
+	_, err = run(t, "add", "-amount", "abc", "-account", "Cash")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "add", "-amount", "0", "-account", "Cash")
+	wantErr(t, err, "greater than zero")
+	_, err = run(t, "add", "-amount", "10", "-account", "Cash", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "add", "-amount", "10", "-account", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "add", "-amount", "10", "-account", "Cash", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "edit")
+	wantErr(t, err, "transaction id is required")
+	_, err = run(t, "edit", "abc")
+	wantErr(t, err, "invalid id")
+	_, err = run(t, "edit", "1")
+	wantErr(t, err, "at least one flag")
+	_, err = run(t, "edit", "1", "-amount", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "edit", "1", "-account", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "edit", "1", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "edit", "1", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "edit", "999", "-desc", "x")
+	wantErr(t, err, "not found")
+
+	// Clearing the category and setting direction flags.
+	out, err = run(t, "edit", "1", "-category", "", "-in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "+$15.00")
+	tx, err = s.TransactionByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.CategoryID != nil || tx.Direction != "in" {
+		t.Errorf("edit clear/in = %+v", tx)
+	}
+	out, err = run(t, "edit", "1", "-out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "-$15.00")
+
+	out, err = run(t, "rm", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted transaction #1")
+	_, err = run(t, "rm")
+	wantErr(t, err, "id is required")
+	_, err = run(t, "rm", "abc")
+	wantErr(t, err, "invalid id")
+	_, err = run(t, "rm", "1")
+	wantErr(t, err, "no transaction with id 1")
+}
+
+func TestTransferCommand(t *testing.T) {
+	initCLI(t)
+	if _, err := run(t, "account", "add", "-name", "Savings", "-type", "savings"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "transfer", "-from", "Cash", "-to", "Savings", "-amount", "5", "-date", "2027-01-20", "-notes", "move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Transferred $5.00 from Cash to Savings on 2027-01-20")
+
+	out, err = run(t, "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "2 transaction(s)", "net $0.00")
+
+	s := openTestStore(t)
+	txs, err := s.Transactions(store.TransactionFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(txs) != 2 || txs[0].TransferGroup == "" {
+		t.Fatalf("transfer entries = %+v", txs)
+	}
+	_, err = run(t, "edit", "1", "-desc", "nope")
+	wantErr(t, err, "belongs to a transfer")
+
+	_, err = run(t, "transfer", "-from", "Cash", "-to", "Savings")
+	wantErr(t, err, "required")
+	_, err = run(t, "transfer", "-from", "Cash", "-to", "Savings", "-amount", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "transfer", "-from", "Cash", "-to", "Savings", "-amount", "5", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "transfer", "-from", "Missing", "-to", "Savings", "-amount", "5")
+	wantErr(t, err, "no account named")
+}
+
+func TestBillCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "bill", "add", "-name", "Rent", "-amount", "1200", "-due", "2027-01-01", "-account", "Cash", "-category", "Housing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added bill", "Rent", "$1,200.00", "monthly", "2027-01-01")
+
+	out, err = run(t, "bill", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Rent", "$1,200.00", "Cash", "Housing", "active")
+
+	out, err = run(t, "bill", "list", "-all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Rent")
+
+	out, err = run(t, "bill", "edit", "1", "-amount", "1250", "-name", "Rent2", "-due", "2027-01-05", "-freq", "monthly", "-account", "Cash", "-category", "", "-notes", "n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Updated bill #1", "Rent2", "$1,250.00", "2027-01-05")
+
+	out, err = run(t, "bill", "due", "-days", "5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Rent2", "$1,250.00")
+
+	out, err = run(t, "bill", "toggle", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "now inactive")
+	out, err = run(t, "bill", "toggle", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "now active")
+
+	out, err = run(t, "bill", "pay", "1", "-date", "2027-01-06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Paid", "Rent2", "$1,250.00", "2027-01-06", "next due 2027-02-05")
+
+	out, err = run(t, "bill", "post-due", "-date", "2027-02-10", "-dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Rent2")
+
+	out, err = run(t, "bill", "post-due", "-date", "2027-02-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Posted 1 bill payment")
+
+	out, err = run(t, "bill", "post-due", "-date", "2027-02-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No due bills.")
+
+	if _, err := run(t, "bill", "add", "-amount", "1"); err == nil {
+		t.Error("bill add without -name should fail")
+	}
+	_, err = run(t, "bill", "add", "-name", "X")
+	wantErr(t, err, "-amount is required")
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "0", "-account", "Cash")
+	wantErr(t, err, "greater than zero")
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "1", "-account", "Cash", "-freq", "hourly")
+	wantErr(t, err, "frequency must be")
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "1", "-account", "Cash", "-due", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "1", "-account", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "1", "-account", "Cash", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "bill", "edit")
+	wantErr(t, err, "bill id is required")
+	_, err = run(t, "bill", "edit", "abc")
+	wantErr(t, err, "invalid bill id")
+	_, err = run(t, "bill", "edit", "999", "-amount", "1")
+	wantErr(t, err, "not found")
+	_, err = run(t, "bill", "edit", "1", "-amount", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "bill", "edit", "1", "-due", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "bill", "edit", "1", "-freq", "hourly")
+	wantErr(t, err, "frequency must be")
+	_, err = run(t, "bill", "edit", "1", "-account", "Missing")
+	wantErr(t, err, "no account named")
+	_, err = run(t, "bill", "edit", "1", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "bill", "pay")
+	wantErr(t, err, "bill id is required")
+	_, err = run(t, "bill", "pay", "abc")
+	wantErr(t, err, "invalid bill id")
+	_, err = run(t, "bill", "pay", "999")
+	wantErr(t, err, "not found")
+	_, err = run(t, "bill", "pay", "1", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "bill", "toggle")
+	wantErr(t, err, "bill id is required")
+	_, err = run(t, "bill", "toggle", "abc")
+	wantErr(t, err, "invalid bill id")
+	_, err = run(t, "bill", "toggle", "999")
+	wantErr(t, err, "not found")
+	_, err = run(t, "bill", "post-due", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "bill", "bogus")
+	wantErr(t, err, "unknown bill subcommand")
+}
+
+func TestBudgetAndGoalCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "budget", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No budgets")
+
+	out, err = run(t, "budget", "set", "-category", "Groceries", "-amount", "400")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Budget for Groceries set to $400.00/month")
+
+	out, err = run(t, "budget", "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Budgets for January 2027", "Groceries", "$400.00")
+
+	out, err = run(t, "budget", "rm", "-category", "Groceries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Removed budget for Groceries")
+
+	_, err = run(t, "budget", "set", "-category", "Groceries")
+	wantErr(t, err, "required")
+	_, err = run(t, "budget", "set", "-category", "Groceries", "-amount", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "budget", "set", "-category", "Groceries", "-amount", "-1")
+	wantErr(t, err, "must not be negative")
+	_, err = run(t, "budget", "set", "-category", "Missing", "-amount", "1")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "budget", "list", "-month", "bad")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "budget", "rm")
+	wantErr(t, err, "required")
+	_, err = run(t, "budget", "rm", "-category", "Missing")
+	wantErr(t, err, "no category named")
+	_, err = run(t, "budget", "bogus")
+	wantErr(t, err, "unknown budget subcommand")
+
+	out, err = run(t, "goal", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No goals")
+
+	out, err = run(t, "goal", "add", "-name", "Trip", "-target", "2000", "-saved", "100", "-due", "2027-06-01", "-notes", "summer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added goal", "Trip", "#1", "$100.00", "$2,000.00")
+
+	out, err = run(t, "goal", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Trip", "$2,000.00", "$100.00", "2027-06-01")
+
+	out, err = run(t, "goal", "contribute", "1", "-amount", "150")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Goal", "Trip", "$250.00", "$2,000.00")
+
+	out, err = run(t, "goal", "edit", "1", "-name", "Big Trip", "-target", "2500", "-saved", "300", "-due", "", "-notes", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Updated goal #1", "Big Trip", "$300.00", "$2,500.00")
+
+	_, err = run(t, "goal", "add")
+	wantErr(t, err, "required")
+	_, err = run(t, "goal", "add", "-name", "X", "-target", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "goal", "add", "-name", "X", "-target", "10", "-saved", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "goal", "add", "-name", "X", "-target", "10", "-due", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "goal", "contribute")
+	wantErr(t, err, "goal id is required")
+	_, err = run(t, "goal", "contribute", "abc")
+	wantErr(t, err, "invalid goal id")
+	_, err = run(t, "goal", "contribute", "1")
+	wantErr(t, err, "required")
+	_, err = run(t, "goal", "contribute", "1", "-amount", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "goal", "edit")
+	wantErr(t, err, "goal id is required")
+	_, err = run(t, "goal", "edit", "abc")
+	wantErr(t, err, "invalid goal id")
+	_, err = run(t, "goal", "edit", "999", "-name", "x")
+	wantErr(t, err, "not found")
+	_, err = run(t, "goal", "edit", "1", "-target", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "goal", "edit", "1", "-saved", "nope")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "goal", "edit", "1", "-due", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "goal", "rm")
+	wantErr(t, err, "goal id is required")
+	_, err = run(t, "goal", "rm", "abc")
+	wantErr(t, err, "invalid goal id")
+	_, err = run(t, "goal", "bogus")
+	wantErr(t, err, "unknown goal subcommand")
+	_, err = run(t, "goal", "contribute", "1", "-amount", "0")
+	wantErr(t, err, "must not be zero")
+
+	out, err = run(t, "goal", "rm", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted goal #1")
+	_, err = run(t, "goal", "contribute", "1", "-amount", "5")
+	wantErr(t, err, "not found")
+}
+
+func TestReportForecastImportExportCommands(t *testing.T) {
+	initCLI(t)
+	if _, err := run(t, "add", "-amount", "3200", "-desc", "Salary", "-account", "Cash", "-category", "Salary", "-in", "-date", "2027-01-01"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "add", "-amount", "1200", "-desc", "Rent", "-account", "Cash", "-category", "Housing", "-date", "2027-01-02"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, "report", "-month", "2027-01", "-trend", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Report for January 2027", "$3,200.00", "$1,200.00", "+$2,000.00", "Net worth")
+	wantContains(t, out, "Last 2 months", "Net trend")
+
+	out, err = run(t, "report", "-year", "2027")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Report January 2027 – December 2027 (12 months)")
+
+	out, err = run(t, "report", "-from", "2027-01", "-to", "2027-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Report January 2027 – March 2027 (3 months)")
+
+	pdf := filepath.Join(t.TempDir(), "report.pdf")
+	out, err = run(t, "report", "-month", "2027-01", "-pdf", pdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Wrote PDF report for January 2027")
+	if fi, err := os.Stat(pdf); err != nil || fi.Size() == 0 {
+		t.Errorf("PDF not written: %v", err)
+	}
+
+	_, err = run(t, "report", "-year", "bad")
+	wantErr(t, err, "invalid year")
+	_, err = run(t, "report", "-from", "2027-06", "-to", "2027-01")
+	wantErr(t, err, "is after")
+	_, err = run(t, "report", "-month", "bad")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "report", "-year", "2027", "-pdf", pdf)
+	wantErr(t, err, "single month")
+	_, err = run(t, "report", "-from", "bad", "-to", "2027-03")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "report", "-from", "2027-01", "-to", "bad")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "report", "-from", "2000-01", "-to", "2027-12")
+	wantErr(t, err, "range too long")
+
+	out, err = run(t, "forecast", "-days", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Balance today", "Bills next 30 days", "Projected balance")
+
+	csvPath := filepath.Join(t.TempDir(), "statement.csv")
+	csvData := "Date,Description,Amount,Category\n2027-02-05,Coffee shop,-4.50,Dining\n2027-02-06,Salary,10.00,Salary\n"
+	if err := os.WriteFile(csvPath, []byte(csvData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "import", csvPath, "-account", "Cash", "-dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Would import 2 row(s)")
+
+	out, err = run(t, "import", csvPath, "-account", "Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Imported 2 row(s) into Cash")
+
+	exportPath := filepath.Join(t.TempDir(), "out.csv")
+	out, err = run(t, "export", "-out", exportPath, "-month", "2027-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, string(data), "date,account,category,direction,amount,description,notes", "Coffee shop")
+	_ = out
+
+	_, err = run(t, "import")
+	wantErr(t, err, "CSV file path is required")
+	_, err = run(t, "import", csvPath)
+	wantErr(t, err, "-account is required")
+	_, err = run(t, "import", filepath.Join(t.TempDir(), "nope.csv"), "-account", "Cash")
+	wantErr(t, err, "nope.csv")
+	_, err = run(t, "import", csvPath, "-account", "Cash", "-sign", "sideways")
+	wantErr(t, err, "sign")
+	_, err = run(t, "export", "-month", "bad")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "export", "-account", "Missing")
+	wantErr(t, err, "no account named")
+}
+
+func TestBackupCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "backup", "create")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Backup written to")
+
+	out, err = run(t, "backup", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "CREATED", "SIZE", "FILE", "finmgmt-", "Folder:")
+
+	out, err = run(t, "backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Backup written to")
+
+	out, err = run(t, "backup", "restore", "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Restored", "Previous database saved at")
+
+	_, err = run(t, "backup", "restore")
+	wantErr(t, err, "required")
+	_, err = run(t, "backup", "restore", filepath.Join(t.TempDir(), "missing.db"))
+	wantErr(t, err, "backup")
+	_, err = run(t, "backup", "bogus")
+	wantErr(t, err, "unknown backup subcommand")
+}
+
+func TestConfigAndDBCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "currency = USD ($)")
+
+	out, err = run(t, "config", "set", "currency", "inr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "currency = INR (₹)")
+
+	out, err = run(t, "config", "get", "currency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "INR" {
+		t.Errorf("currency = %q, want INR", strings.TrimSpace(out))
+	}
+
+	out, err = run(t, "config", "set", "default_account", "Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "default_account = Cash")
+	out, err = run(t, "config", "get", "default_account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "Cash" {
+		t.Errorf("default_account = %q, want Cash", strings.TrimSpace(out))
+	}
+
+	_, err = run(t, "config", "get")
+	wantErr(t, err, "key is required")
+	_, err = run(t, "config", "set", "currency")
+	wantErr(t, err, "key and value are required")
+	_, err = run(t, "config", "bogus")
+	wantErr(t, err, "unknown config subcommand")
+
+	out, err = run(t, "db", "path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := config.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != path {
+		t.Errorf("db path = %q, want %q", strings.TrimSpace(out), path)
+	}
+	_, err = run(t, "db", "bogus")
+	wantErr(t, err, "unknown db subcommand")
+}
+
+func TestHelperFunctions(t *testing.T) {
+	today := time.Now().Format("2006-01-02")
+	if got, err := normDate(""); err != nil || got != today {
+		t.Errorf("normDate(\"\") = %q, %v; want %q", got, err, today)
+	}
+	for _, in := range []string{"2027-12-31", "12/31/2027", "2027/12/31"} {
+		if got, err := normDate(in); err != nil || got != "2027-12-31" {
+			t.Errorf("normDate(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := normDate("bad"); err == nil {
+		t.Error("normDate(bad) should fail")
+	}
+
+	thisMonth := time.Now().Format("2006-01")
+	if got, err := normMonth(""); err != nil || got != thisMonth {
+		t.Errorf("normMonth(\"\") = %q, %v; want %q", got, err, thisMonth)
+	}
+	for _, in := range []string{"2027-01", "2027-01-15"} {
+		if got, err := normMonth(in); err != nil || got != "2027-01" {
+			t.Errorf("normMonth(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := normMonth("bad"); err == nil {
+		t.Error("normMonth(bad) should fail")
+	}
+
+	if got := monthEnd("2024-02"); got != "2024-02-29" {
+		t.Errorf("monthEnd = %q", got)
+	}
+	if got := monthEnd("bad"); got != "bad" {
+		t.Errorf("monthEnd(bad) = %q", got)
+	}
+
+	months, err := monthsBetween("2027-01", "2027-03")
+	if err != nil || len(months) != 3 || months[0] != "2027-01" || months[2] != "2027-03" {
+		t.Errorf("monthsBetween = %v, %v", months, err)
+	}
+	if _, err := monthsBetween("bad", "2027-03"); err == nil {
+		t.Error("monthsBetween bad start should fail")
+	}
+	if _, err := monthsBetween("2027-01", "bad"); err == nil {
+		t.Error("monthsBetween bad end should fail")
+	}
+
+	if got := truncate("hello", 4); got != "hel…" {
+		t.Errorf("truncate = %q", got)
+	}
+	if got := truncate("hello", 10); got != "hello" {
+		t.Errorf("truncate wide = %q", got)
+	}
+	if got := truncate("hello", 1); got != "hello" {
+		t.Errorf("truncate narrow = %q", got)
+	}
+
+	if got := bar(5, 10, 20); got != strings.Repeat("█", 10) {
+		t.Errorf("bar = %q", got)
+	}
+	if got := bar(1, 1000, 20); got != "█" {
+		t.Errorf("bar min = %q", got)
+	}
+	if got := bar(0, 10, 20); got != "" {
+		t.Errorf("bar zero = %q", got)
+	}
+	if got := bar(5, 0, 20); got != "" {
+		t.Errorf("bar max zero = %q", got)
+	}
+
+	if got := signedMoney(0, "$"); got != "$0.00" {
+		t.Errorf("signedMoney(0) = %q", got)
+	}
+	if got := signedMoney(100, "$"); got != "+$1.00" {
+		t.Errorf("signedMoney(100) = %q", got)
+	}
+
+	if got := humanSize(999); got != "999 B" {
+		t.Errorf("humanSize(999) = %q", got)
+	}
+	if got := humanSize(1200); got != "1.2 kB" {
+		t.Errorf("humanSize(1200) = %q", got)
+	}
+	if got := humanSize(1_500_000); got != "1.5 MB" {
+		t.Errorf("humanSize(1500000) = %q", got)
+	}
+
+	if got := orDash(""); got != "-" {
+		t.Errorf("orDash empty = %q", got)
+	}
+	if got := orDash("x"); got != "x" {
+		t.Errorf("orDash = %q", got)
+	}
+
+	if got := savingsRate(model.MonthSummary{Income: 100, Expense: 40}); got != 60 {
+		t.Errorf("savingsRate = %v, want 60", got)
+	}
+	if got := savingsRate(model.MonthSummary{Income: 0}); got != 0 {
+		t.Errorf("savingsRate zero income = %v", got)
+	}
+}
+
+func TestParseArgsAndFlags(t *testing.T) {
+	fs := newFS("test")
+	limit := fs.Int("limit", 20, "")
+	all := fs.Bool("all", false, "")
+
+	positional, err := parseArgs(fs, []string{"bill", "42", "-limit", "5", "-all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(positional) != 2 || positional[0] != "bill" || positional[1] != "42" {
+		t.Errorf("positional = %v", positional)
+	}
+	if *limit != 5 || !*all {
+		t.Errorf("flags limit=%d all=%v", *limit, *all)
+	}
+	set := setFlags(fs)
+	if !set["limit"] || !set["all"] || set["missing"] {
+		t.Errorf("setFlags = %v", set)
+	}
+
+	fs2 := newFS("test2")
+	limit2 := fs2.Int("limit", 20, "")
+	positional, err = parseArgs(fs2, []string{"-limit=7", "a", "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(positional) != 2 || positional[0] != "a" || positional[1] != "-" {
+		t.Errorf("positional2 = %v", positional)
+	}
+	if *limit2 != 7 {
+		t.Errorf("limit2 = %d, want 7", *limit2)
+	}
+
+	fs3 := newFS("test3")
+	if _, err := parseArgs(fs3, []string{"-bogus"}); err == nil {
+		t.Error("unknown flag should fail")
+	}
+}
+
+func TestPrintTableAndBars(t *testing.T) {
+	out, err := runCaptured(t, func() error {
+		printTable([]string{"A", "B"}, nil)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "(nothing to show)")
+
+	out, err = runCaptured(t, func() error {
+		printTable([]string{"ID", "NAME"}, [][]string{{"1", "Cash"}})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "ID", "NAME", "Cash")
+
+	out, err = runCaptured(t, func() error {
+		printBars([]model.CategoryTotal{{Category: "Dining", Total: 1200}, {Category: "Groceries", Total: 2400}}, "$")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Dining", "Groceries", "$12.00", "$24.00")
+}

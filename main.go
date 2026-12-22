@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"finmgmt/internal/cli"
+	"github.com/aurghya-0/finmgmt/internal/cli"
 )
 
 func main() {

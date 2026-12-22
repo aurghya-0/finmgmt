@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"finmgmt/internal/db"
+	"github.com/aurghya-0/finmgmt/internal/db"
 )
 
 func TestCreateListRestore(t *testing.T) {

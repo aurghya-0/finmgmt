@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/money"
 )
 
 // printTable writes an aligned plain-text table.

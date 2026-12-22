@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/money"
 )
 
 // listChrome is the vertical space a list screen uses for its title, spacing,
@@ -310,11 +310,4 @@ func netStyle(cents int64) lipgloss.Style {
 		return styleBad
 	}
 	return styleGood
-}
-
-func signedStyled(cents int64, symbol string) string {
-	if cents == 0 {
-		return money.Format(cents, symbol)
-	}
-	return netStyle(cents).Render(signedMoney(cents, symbol))
 }

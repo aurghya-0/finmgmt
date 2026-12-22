@@ -1,0 +1,90 @@
+version: "3"
+
+silent: true
+
+vars:
+  GOLANGCI_LINT_VERSION: v2.16.0
+
+tasks:
+  build:
+    desc: Build the binary for the current platform
+    cmds:
+      - go build -trimpath .
+
+  build:release:
+    desc: Build a stripped release binary for the current platform
+    cmds:
+      - go build -trimpath -ldflags "-s -w" .
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - go test ./...
+
+  race:
+    desc: Run tests with the race detector
+    cmds:
+      - go test -race -shuffle=on ./...
+
+  cover:
+    desc: Run tests and print a coverage summary
+    cmds:
+      - go test ./... -coverprofile=coverage.out
+      - go tool cover -func=coverage.out
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  fmt:
+    desc: Format all Go source files
+    cmds:
+      - gofmt -w .
+
+  fmt:check:
+    desc: Fail when Go files are not formatted
+    cmds:
+      - |
+        unformatted=$(gofmt -l .)
+        if [ -n "$unformatted" ]; then
+          echo "Unformatted files:"
+          echo "$unformatted"
+          exit 1
+        fi
+
+  tidy:
+    desc: Tidy go.mod and go.sum
+    cmds:
+      - go mod tidy
+
+  lint:
+    desc: Run golangci-lint
+    cmds:
+      - golangci-lint run
+
+  vuln:
+    desc: Check dependencies for known vulnerabilities
+    cmds:
+      - govulncheck ./...
+
+  screenshots:
+    desc: Regenerate the README screenshots
+    cmds:
+      - go run ./tools/screenshots
+
+  release:check:
+    desc: Validate the GoReleaser configuration
+    cmds:
+      - goreleaser check
+
+  release:snapshot:
+    desc: Build a local snapshot release
+    cmds:
+      - goreleaser release --snapshot --clean
+
+  install:tools:
+    desc: Install local development tools
+    cmds:
+      - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+      - go install golang.org/x/vuln/cmd/govulncheck@latest

@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"finmgmt/internal/backup"
-	"finmgmt/internal/chart"
-	"finmgmt/internal/csvio"
-	"finmgmt/internal/model"
-	"finmgmt/internal/money"
-	"finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/backup"
+	"github.com/aurghya-0/finmgmt/internal/chart"
+	"github.com/aurghya-0/finmgmt/internal/csvio"
+	"github.com/aurghya-0/finmgmt/internal/model"
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
 // ---------- reports ----------
@@ -458,6 +458,9 @@ func cmdImport(args []string) error {
 	}
 	if *account == "" {
 		return errors.New("import: -account is required")
+	}
+	if *sign != "auto" && *sign != "out" && *sign != "in" {
+		return errors.New("import: -sign must be auto, out or in")
 	}
 	f, err := os.Open(positional[0])
 	if err != nil {

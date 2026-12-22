@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 version: 2
 
 project_name: finmgmt
@@ -8,6 +9,8 @@ builds:
     binary: finmgmt
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
     goos:
       - linux
       - darwin
@@ -17,6 +20,9 @@ builds:
       - arm64
     ldflags:
       - -s -w
+      - -X github.com/aurghya-0/finmgmt/internal/version.Version={{.Version}}
+      - -X github.com/aurghya-0/finmgmt/internal/version.Commit={{.Commit}}
+      - -X github.com/aurghya-0/finmgmt/internal/version.Date={{.Date}}
 
 archives:
   - formats: [tar.gz]
