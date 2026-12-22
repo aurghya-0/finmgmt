@@ -74,6 +74,12 @@ On Windows the binary is `finmgmt.exe`. With Go installed you can also:
 go install github.com/aurghya-0/finmgmt@latest
 ```
 
+Or with Homebrew:
+
+```sh
+brew install aurghya-0/tap/finmgmt
+```
+
 The first run creates `~/finmgmt/finmgmt.db` and seeds common categories and a Cash account. Set `FINMGMT_DIR` to keep the data somewhere else.
 
 ## The TUI
