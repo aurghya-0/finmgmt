@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aurghya-0/finmgmt/internal/db"
@@ -801,5 +803,78 @@ func TestReportsAndBillsDetails(t *testing.T) {
 	}
 	if len(budgets) != 0 {
 		t.Errorf("budgets after delete = %+v", budgets)
+	}
+}
+
+func TestDeleteInUseErrorsAreFriendly(t *testing.T) {
+	s := testStore(t)
+	acc, err := s.AddAccount("Checking", "checking", 100_00)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := s.CategoryByName("Groceries")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// An account referenced only by a bill must also be protected.
+	billAcc, err := s.AddAccount("Rent account", "checking", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddBill(model.NewBill{
+		Name: "Rent", AccountID: billAcc, CategoryID: &cat.ID, Amount: 100_00,
+		Frequency: "monthly", NextDue: "2027-01-01",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(billAcc); err == nil || !strings.Contains(err.Error(), "still has transactions or bills") {
+		t.Errorf("DeleteAccount(bill ref) = %v, want friendly in-use error", err)
+	}
+
+	if _, err := s.AddTransaction(model.NewTransaction{
+		AccountID: acc, CategoryID: &cat.ID, Amount: 10_00, Direction: "out", Date: "2027-01-05",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAccount(acc); err == nil || !strings.Contains(err.Error(), "still has transactions or bills") {
+		t.Errorf("DeleteAccount = %v, want friendly in-use error", err)
+	}
+	if err := s.DeleteCategory(cat.ID); err == nil || !strings.Contains(err.Error(), "still used by transactions or bills") {
+		t.Errorf("DeleteCategory = %v, want friendly in-use error", err)
+	}
+}
+
+func TestAddTransferRollback(t *testing.T) {
+	s := testStore(t)
+	from, err := s.AddAccount("From", "checking", 100_00)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := s.AddAccount("To", "savings", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the second leg (the incoming row for `to`) fail mid-transaction.
+	if _, err := s.DB.Exec(fmt.Sprintf(`CREATE TRIGGER fail_to_insert BEFORE INSERT ON transactions
+		WHEN NEW.account_id = %d BEGIN SELECT RAISE(ABORT, 'forced failure'); END;`, to)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTransfer(from, to, 25_00, "2027-01-05", ""); err == nil {
+		t.Fatal("AddTransfer succeeded despite forced failure")
+	}
+	var n int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM transactions`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("transactions after rolled-back transfer = %d, want 0", n)
+	}
+}
+
+func TestCheckIntegrity(t *testing.T) {
+	s := testStore(t)
+	if err := s.CheckIntegrity(); err != nil {
+		t.Errorf("CheckIntegrity = %v, want nil", err)
 	}
 }

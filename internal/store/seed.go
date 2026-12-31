@@ -33,14 +33,18 @@ func (s *Store) Seed() error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO accounts(name, kind) VALUES('Cash', 'cash')`); err != nil {
-		return err
-	}
 	for k, v := range map[string]string{"seeded": "1", "currency": "USD"} {
 		if _, err := tx.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
 			ON CONFLICT(key) DO NOTHING`, k, v); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO accounts(name, kind, currency)
+		VALUES('Cash', 'cash', COALESCE(
+			(SELECT value FROM settings WHERE key = 'display_currency' AND value <> ''),
+			(SELECT value FROM settings WHERE key = 'currency' AND value <> ''),
+			'USD'))`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -52,8 +52,10 @@ func cmdAccount(args []string) error {
 func accountAdd(args []string) error {
 	fs := newFS("account add")
 	name := fs.String("name", "", "account name")
-	kind := fs.String("type", "checking", "checking, savings, cash or credit")
-	balance := fs.String("balance", "0", "opening balance")
+	kind := fs.String("type", "checking", "checking, savings, cash, credit, loan, investment or asset")
+	balance := fs.String("balance", "0", "opening balance (amount owed for credit/loan)")
+	include := fs.Bool("include", true, "include this account in net-worth totals")
+	currency := fs.String("currency", "", "ISO currency code (default: display currency)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -69,11 +71,16 @@ func accountAdd(args []string) error {
 		return err
 	}
 	defer s.Close()
-	id, err := s.AddAccount(*name, *kind, opening)
+	id, err := s.AddAccountFull(*name, *kind, opening, *include, *currency)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Added account %q (#%d) with opening balance %s\n", *name, id, money.Format(opening, s.CurrencySymbol()))
+	acc, err := s.AccountByName(*name)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Added account %q (#%d) with opening balance %s\n", *name, id,
+		money.Format(opening, money.Symbol(acc.Currency)))
 	return nil
 }
 
@@ -88,15 +95,28 @@ func accountList() error {
 		return err
 	}
 	rows := make([][]string, 0, len(balances))
-	var total int64
 	for _, a := range balances {
+		typ := a.Kind
+		if !a.IncludeInNetWorth {
+			typ += " (excluded)"
+		}
+		cur := a.Currency
+		sym := s.CurrencySymbol()
+		if cur != "" {
+			sym = money.Symbol(cur)
+		}
 		rows = append(rows, []string{
-			strconv.FormatInt(a.ID, 10), a.Name, a.Kind, money.Format(a.Balance, s.CurrencySymbol()),
+			strconv.FormatInt(a.ID, 10), a.Name, typ, orDash(cur), money.Format(a.Balance, sym),
 		})
-		total += a.Balance
 	}
-	printTable([]string{"ID", "NAME", "TYPE", "BALANCE"}, rows)
-	fmt.Printf("\nTotal: %s\n", money.Format(total, s.CurrencySymbol()))
+	printTable([]string{"ID", "NAME", "TYPE", "CURRENCY", "BALANCE"}, rows)
+	assets, liabilities, err := s.NetWorthTotals()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\nAssets: %s · Liabilities: %s\n",
+		money.Format(assets, s.CurrencySymbol()), money.Format(liabilities, s.CurrencySymbol()))
+	fmt.Printf("Total: %s (net worth)\n", money.Format(assets-liabilities, s.CurrencySymbol()))
 	return nil
 }
 
@@ -211,11 +231,16 @@ func cmdAdd(args []string) error {
 	date := fs.String("date", "", "date (YYYY-MM-DD), default today")
 	in := fs.Bool("in", false, "money received instead of spent")
 	notes := fs.String("notes", "", "notes")
+	split := fs.String("split", "", `split legs as "Category:Amount, Category:Amount"`)
+	tags := fs.String("tags", "", "comma-separated tags")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *amount == "" {
 		return errors.New("add: -amount is required")
+	}
+	if *split != "" && *category != "" {
+		return errors.New("add: use either -category or -split, not both")
 	}
 	if *account == "" {
 		return errors.New("add: -account is required")
@@ -248,18 +273,25 @@ func cmdAdd(args []string) error {
 		}
 		catID = &cat.ID
 	}
+	var splits []model.Split
+	if *split != "" {
+		splits, err = s.ParseSplitSpec(*split)
+		if err != nil {
+			return err
+		}
+	}
 	dir := "out"
 	if *in {
 		dir = "in"
 	}
 	id, err := s.AddTransaction(model.NewTransaction{
 		AccountID: acc.ID, CategoryID: catID, Amount: cents, Direction: dir,
-		Description: *desc, Date: when, Notes: *notes,
+		Description: *desc, Date: when, Notes: *notes, Splits: splits, Tags: splitCSV(*tags),
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Added transaction #%d: %s %s (%s)\n", id, money.Signed(cents, dir, s.CurrencySymbol()), *desc, when)
+	fmt.Printf("Added transaction #%d: %s %s (%s)\n", id, money.Signed(cents, dir, money.Symbol(acc.Currency)), *desc, when)
 	return nil
 }
 
@@ -274,6 +306,8 @@ func cmdList(args []string) error {
 	to := fs.String("to", "", "last date (YYYY-MM-DD)")
 	sortBy := fs.String("sort", "date", "date, amount, account or category")
 	limit := fs.Int("limit", 20, "maximum rows (0 = all)")
+	var tagFlags stringList
+	fs.Var(&tagFlags, "tag", "require tag (repeatable or comma-separated)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -282,7 +316,7 @@ func cmdList(args []string) error {
 		return err
 	}
 	defer s.Close()
-	filter := store.TransactionFilter{Limit: *limit, Search: *search, Sort: *sortBy}
+	filter := store.TransactionFilter{Limit: *limit, Search: *search, Sort: *sortBy, Tags: []string(tagFlags)}
 	if *month != "" {
 		m, err := normMonth(*month)
 		if err != nil {
@@ -328,6 +362,11 @@ func cmdList(args []string) error {
 	if err != nil {
 		return err
 	}
+	return printTransactions(s, txs)
+}
+
+// printTransactions renders a transaction table and its in/out totals.
+func printTransactions(s *store.Store, txs []model.Transaction) error {
 	if len(txs) == 0 {
 		fmt.Println("No transactions.")
 		return nil
@@ -335,10 +374,14 @@ func cmdList(args []string) error {
 	rows := make([][]string, 0, len(txs))
 	var in, out int64
 	for _, t := range txs {
+		sym := s.CurrencySymbol()
+		if t.Currency != "" {
+			sym = money.Symbol(t.Currency)
+		}
 		rows = append(rows, []string{
 			strconv.FormatInt(t.ID, 10), t.Date, t.AccountName,
-			orDash(t.CategoryName), orDash(t.Description),
-			money.Signed(t.Amount, t.Direction, s.CurrencySymbol()),
+			orDash(t.CategoryName), orDash(t.Description), orDash(strings.Join(t.Tags, ",")),
+			money.Signed(t.Amount, t.Direction, sym),
 		})
 		if t.Direction == "in" {
 			if t.TransferGroup == "" {
@@ -350,7 +393,7 @@ func cmdList(args []string) error {
 			}
 		}
 	}
-	printTable([]string{"ID", "DATE", "ACCOUNT", "CATEGORY", "DESCRIPTION", "AMOUNT"}, rows)
+	printTable([]string{"ID", "DATE", "ACCOUNT", "CATEGORY", "DESCRIPTION", "TAGS", "AMOUNT"}, rows)
 	fmt.Printf("\n%d transaction(s) · in %s · out %s · net %s\n", len(txs),
 		money.Format(in, s.CurrencySymbol()), money.Format(out, s.CurrencySymbol()),
 		signedMoney(in-out, s.CurrencySymbol()))
@@ -485,8 +528,17 @@ func billAdd(args []string) error {
 	account := fs.String("account", "", "account name (defaults to the first account)")
 	category := fs.String("category", "", "category name")
 	notes := fs.String("notes", "", "notes")
+	in := fs.Bool("in", false, "recurring income instead of an expense")
+	out := fs.Bool("out", false, "recurring bill/expense (default)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *in && *out {
+		return errors.New("bill add: -in and -out cannot be used together")
+	}
+	direction := "out"
+	if *in {
+		direction = "in"
 	}
 	if *name == "" {
 		return errors.New("bill add: -name is required")
@@ -535,12 +587,16 @@ func billAdd(args []string) error {
 	}
 	id, err := s.AddBill(model.NewBill{
 		Name: *name, AccountID: acc.ID, CategoryID: catID, Amount: cents,
-		Frequency: *freq, NextDue: when, Notes: *notes,
+		Direction: direction, Frequency: *freq, NextDue: when, Notes: *notes,
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Added bill %q (#%d): %s every %s, next due %s\n", *name, id, money.Format(cents, s.CurrencySymbol()), *freq, when)
+	kind := "bill"
+	if direction == "in" {
+		kind = "recurring income"
+	}
+	fmt.Printf("Added %s %q (#%d): %s every %s, next due %s\n", kind, *name, id, money.Format(cents, s.CurrencySymbol()), *freq, when)
 	return nil
 }
 
@@ -576,11 +632,11 @@ func billList(args []string) error {
 		}
 		rows = append(rows, []string{
 			strconv.FormatInt(b.ID, 10), due, b.Name,
-			money.Format(b.Amount, s.CurrencySymbol()), b.Frequency, b.AccountName,
+			money.Format(b.Amount, s.CurrencySymbol()), b.Direction, b.Frequency, b.AccountName,
 			orDash(b.CategoryName), status,
 		})
 	}
-	printTable([]string{"ID", "DUE", "NAME", "AMOUNT", "FREQ", "ACCOUNT", "CATEGORY", "STATUS"}, rows)
+	printTable([]string{"ID", "DUE", "NAME", "AMOUNT", "DIR", "FREQ", "ACCOUNT", "CATEGORY", "STATUS"}, rows)
 	return nil
 }
 

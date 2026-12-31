@@ -161,9 +161,9 @@ func (m *goalsModel) view(w, h int) string {
 func (m *goalsModel) specs(g *model.Goal) []fieldSpec {
 	specs := []fieldSpec{
 		{Label: "Name", Placeholder: "Trip"},
-		{Label: "Target", Placeholder: "2000"},
-		{Label: "Saved", Value: "0"},
-		{Label: "Due date (optional)", Placeholder: "2027-06-01"},
+		{Label: "Target", Placeholder: "2000", Validate: positiveAmount},
+		{Label: "Saved", Value: "0", Validate: anyAmount},
+		{Label: "Due date (optional)", Placeholder: "2027-06-01", Validate: optionalDate},
 		{Label: "Notes"},
 	}
 	if g != nil {
@@ -207,10 +207,12 @@ func (m *goalsModel) parseGoal(v []string) (model.Goal, error) {
 
 func (m *goalsModel) goalForm(g *model.Goal) *formModel {
 	title := "New savings goal"
+	var old model.Goal
 	if g != nil {
 		title = "Edit goal · " + g.Name
+		old = *g
 	}
-	return newForm(title, m.specs(g), func(v []string) (string, error) {
+	f := newForm(title, m.specs(g), func(v []string) (string, error) {
 		ng, err := m.parseGoal(v)
 		if err != nil {
 			return "", err
@@ -227,14 +229,24 @@ func (m *goalsModel) goalForm(g *model.Goal) *formModel {
 		}
 		return "Goal added", nil
 	})
+	if g != nil {
+		f.undo = func() (string, error) {
+			if err := m.store.UpdateGoal(old); err != nil {
+				return "", err
+			}
+			return "Goal restored", nil
+		}
+	}
+	return f
 }
 
 func (m *goalsModel) contributeForm() *formModel {
 	g := m.goals[m.cursor]
 	specs := []fieldSpec{
-		{Label: "Amount to save (negative withdraws)", Placeholder: "150"},
+		{Label: "Amount to save (negative withdraws)", Placeholder: "150", Validate: anyAmount},
 	}
-	return newForm(fmt.Sprintf("Contribute to %s", g.Name), specs, func(v []string) (string, error) {
+	var contributed int64
+	f := newForm(fmt.Sprintf("Contribute to %s", g.Name), specs, func(v []string) (string, error) {
 		amount, err := money.Parse(v[0])
 		if err != nil {
 			return "", err
@@ -242,8 +254,19 @@ func (m *goalsModel) contributeForm() *formModel {
 		if err := m.store.ContributeGoal(g.ID, amount); err != nil {
 			return "", err
 		}
+		contributed = amount
 		return "Goal updated", nil
 	})
+	f.undo = func() (string, error) {
+		if contributed == 0 {
+			return "Goal updated", nil
+		}
+		if err := m.store.ContributeGoal(g.ID, -contributed); err != nil {
+			return "", err
+		}
+		return "Contribution undone", nil
+	}
+	return f
 }
 
 func (m *goalsModel) deleteForm() *formModel {

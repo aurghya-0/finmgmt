@@ -28,11 +28,18 @@ const (
 )
 
 var screenNames = []string{
-	"Dashboard", "Transactions", "Accounts", "Bills",
+	"Dashboard", "Transactions", "Accounts", "Recurring",
 	"Reports", "Budgets", "Goals", "Settings",
 }
 
-const sidebarWidth = 18
+const (
+	sidebarWidth = 18
+	// narrowWidth is the terminal width below which the sidebar is replaced by
+	// a compact tab strip.
+	narrowWidth    = 70
+	statusLifetime = 3 * time.Second
+	undoLimit      = 20
+)
 
 type updateResult struct {
 	status string
@@ -42,15 +49,20 @@ type updateResult struct {
 	cmd    tea.Cmd
 }
 
+// statusExpiredMsg clears a transient status message. The sequence number
+// guards against a stale timer clearing a newer message.
+type statusExpiredMsg struct{ seq int }
+
 // App is the root Bubble Tea model.
 type App struct {
-	store  *store.Store
-	width  int
-	height int
-	screen screen
-	status string
-	isErr  bool
-	undo   func() (string, error)
+	store     *store.Store
+	width     int
+	height    int
+	screen    screen
+	status    string
+	isErr     bool
+	statusSeq int
+	undoStack []func() (string, error)
 
 	dashboard    dashboardModel
 	transactions transactionsModel
@@ -66,6 +78,7 @@ type App struct {
 
 // New builds the TUI model.
 func New(s *store.Store) App {
+	applyTheme(s.GetSetting("theme", themeDefault))
 	a := App{store: s}
 	a.dashboard = newDashboard(s)
 	a.transactions = newTransactions(s)
@@ -88,7 +101,11 @@ func Run(s *store.Store) error {
 func (a App) Init() tea.Cmd { return nil }
 
 func (a App) bodyHeight() int {
-	h := a.height - 3
+	chrome := 3
+	if a.width < narrowWidth {
+		chrome++ // compact tab strip
+	}
+	h := a.height - chrome
 	if h < 5 {
 		h = 5
 	}
@@ -96,7 +113,7 @@ func (a App) bodyHeight() int {
 }
 
 func (a App) contentWidth() int {
-	if a.width < 70 {
+	if a.width < narrowWidth {
 		return a.width
 	}
 	w := a.width - sidebarWidth - 1
@@ -110,8 +127,47 @@ func keyMsg(s string) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
 
+// setStatus updates the status line and schedules an automatic clear for
+// success messages. Errors stay until the next action replaces them.
+func (a *App) setStatus(text string, isErr bool) tea.Cmd {
+	a.status, a.isErr = text, isErr
+	a.statusSeq++
+	if text == "" || isErr {
+		return nil
+	}
+	seq := a.statusSeq
+	return tea.Tick(statusLifetime, func(time.Time) tea.Msg { return statusExpiredMsg{seq} })
+}
+
+// pushUndo records a reversible action, keeping at most undoLimit entries.
+func (a *App) pushUndo(fn func() (string, error)) {
+	if fn == nil {
+		return
+	}
+	a.undoStack = append(a.undoStack, fn)
+	if len(a.undoStack) > undoLimit {
+		a.undoStack = a.undoStack[len(a.undoStack)-undoLimit:]
+	}
+}
+
+// popUndo removes and returns the most recent reversible action.
+func (a *App) popUndo() func() (string, error) {
+	n := len(a.undoStack)
+	if n == 0 {
+		return nil
+	}
+	fn := a.undoStack[n-1]
+	a.undoStack = a.undoStack[:n-1]
+	return fn
+}
+
 func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case statusExpiredMsg:
+		if msg.seq == a.statusSeq {
+			a.status, a.isErr = "", false
+		}
+		return a, nil
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 		return a, nil
@@ -128,47 +184,36 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.form = a.paletteForm()
 			return a, nil
 		case "u":
-			if a.undo == nil {
-				a.status = "Nothing to undo"
-				return a, nil
+			fn := a.popUndo()
+			if fn == nil {
+				return a, a.setStatus("Nothing to undo", false)
 			}
-			status, err := a.undo()
-			a.undo = nil
-			a.isErr = err != nil
+			status, err := fn()
 			if err != nil {
-				a.status = err.Error()
-			} else {
-				a.status = status
+				return a, a.setStatus(err.Error(), true)
 			}
 			a.refreshAll()
-			return a, nil
+			return a, a.setStatus(status, false)
 		case "1", "2", "3", "4", "5", "6", "7", "8":
-			a.screen = screen(msg.String()[0] - '1')
-			a.status = ""
-			a.refreshCurrent()
-			return a, nil
+			a.switchScreen(screen(msg.String()[0] - '1'))
+			return a, a.setStatus("", false)
 		case "tab":
-			a.screen = (a.screen + 1) % screenCount
-			a.status = ""
-			a.refreshCurrent()
-			return a, nil
+			a.switchScreen((a.screen + 1) % screenCount)
+			return a, a.setStatus("", false)
 		case "shift+tab":
-			a.screen = (a.screen - 1 + screenCount) % screenCount
-			a.status = ""
-			a.refreshCurrent()
-			return a, nil
+			a.switchScreen((a.screen - 1 + screenCount) % screenCount)
+			return a, a.setStatus("", false)
 		}
 		res := a.updateScreen(msg)
-		if res.status != "" {
-			a.status, a.isErr = res.status, res.isErr
-		}
 		if res.form != nil {
 			a.form = res.form
 		}
-		if res.undo != nil {
-			a.undo = res.undo
+		a.pushUndo(res.undo)
+		var cmd tea.Cmd
+		if res.status != "" {
+			cmd = a.setStatus(res.status, res.isErr)
 		}
-		return a, res.cmd
+		return a, tea.Batch(cmd, res.cmd)
 	}
 	return a, nil
 }
@@ -184,18 +229,18 @@ func (a App) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			k = tea.KeyMsg{Type: tea.KeyDown}
 		}
 		res := a.updateScreen(k)
+		var cmd tea.Cmd
 		if res.status != "" {
-			a.status = res.status
+			cmd = a.setStatus(res.status, res.isErr)
 		}
-		return a, nil
+		return a, cmd
 	}
 	// Sidebar clicks: items start two lines below the panel's top border.
 	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft &&
-		a.width >= 70 && msg.X < sidebarWidth {
+		a.width >= narrowWidth && msg.X < sidebarWidth {
 		if idx := msg.Y - 4; idx >= 0 && idx < len(screenNames) {
-			a.screen = screen(idx)
-			a.status = ""
-			a.refreshCurrent()
+			a.switchScreen(screen(idx))
+			return a, a.setStatus("", false)
 		}
 	}
 	return a, nil
@@ -210,30 +255,29 @@ func (a App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case "enter":
 		f := a.form
+		if err := f.validateAll(); err != nil {
+			return a, nil
+		}
 		if f.onApp != nil {
 			status, err := f.onApp(&a)
 			if err != nil {
-				f.err = err.Error()
+				f.err, f.errAt = err.Error(), -1
 				return a, nil
 			}
 			if a.form == f {
 				a.form = nil
 			}
-			a.status, a.isErr = status, false
-			return a, nil
+			return a, a.setStatus(status, false)
 		}
 		status, err := f.submit()
 		if err != nil {
-			f.err = err.Error()
+			f.err, f.errAt = err.Error(), -1
 			return a, nil
 		}
-		if f.undo != nil {
-			a.undo = f.undo
-		}
+		a.pushUndo(f.undo)
 		a.form = nil
-		a.status, a.isErr = status, false
 		a.refreshAll()
-		return a, nil
+		return a, a.setStatus(status, false)
 	default:
 		cmd := a.form.update(msg)
 		return a, cmd
@@ -272,6 +316,18 @@ func (a *App) refreshAll() {
 	a.settings.refresh()
 }
 
+// switchScreen changes the active screen and refreshes it. Leaving Settings
+// also exits its import-rules sub-view.
+func (a *App) switchScreen(sc screen) {
+	if a.screen == screenSettings && sc != screenSettings {
+		a.settings.rulesMode = false
+		a.settings.tagsMode = false
+		a.settings.filtersMode = false
+	}
+	a.screen = sc
+	a.refreshCurrent()
+}
+
 func (a *App) refreshCurrent() {
 	switch a.screen {
 	case screenDashboard:
@@ -299,11 +355,11 @@ func (a App) help() string {
 	}
 	switch a.screen {
 	case screenTransactions:
-		return "n new · e edit · t transfer · + quick · / search · f filter · x clear · s sort · [ ] month · q quit"
+		return "n new · e edit · t transfer · + quick · / search · f filter · F save filter · x clear · s sort · q quit"
 	case screenAccounts:
 		return "j/k move · n new account · e edit · d delete · q quit"
 	case screenBills:
-		return "j/k move · n new bill · e edit · p pay · P post due · a show all · q quit"
+		return "j/k move · n new · e edit · p pay or record · P post due · a show all · q quit"
 	case screenReports:
 		return "[ ] change month · p export PDF · q quit"
 	case screenBudgets:
@@ -311,6 +367,15 @@ func (a App) help() string {
 	case screenGoals:
 		return "j/k move · n new goal · e edit · c contribute · d delete · q quit"
 	case screenSettings:
+		if a.settings.rulesMode {
+			return "n new rule · d delete · esc back · q quit"
+		}
+		if a.settings.tagsMode {
+			return "n new tag · d delete · esc back · q quit"
+		}
+		if a.settings.filtersMode {
+			return "d delete · esc back · q quit"
+		}
 		return "j/k move · enter edit or run · q quit"
 	default:
 		return "1-8 or tab switch screens · ctrl+k commands · u undo · q quit"
@@ -319,7 +384,7 @@ func (a App) help() string {
 
 func (a App) headerLine() string {
 	left := styleTitle.Render("finmgmt") + styleMuted.Render("  personal finance")
-	right := styleMuted.Render(time.Now().Format("Mon Jan 2, 2006"))
+	right := styleMuted.Render(clock().Format("Mon Jan 2, 2006"))
 	gap := a.width - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		gap = 1
@@ -340,6 +405,20 @@ func (a App) sidebar(bodyH int) string {
 	}
 	lines = append(lines, "", styleMuted.Render("q quit"))
 	return drawBox(strings.Join(lines, "\n"), sidebarWidth, bodyH)
+}
+
+// compactTabs renders the narrow-terminal navigation strip.
+func (a App) compactTabs() string {
+	labels := []string{"1 Dash", "2 Txns", "3 Accts", "4 Recur", "5 Reports", "6 Budgets", "7 Goals", "8 Settings"}
+	parts := make([]string, len(labels))
+	for i, label := range labels {
+		if screen(i) == a.screen {
+			parts[i] = styleMenuActive.Render(" " + label + " ")
+		} else {
+			parts[i] = styleMenu.Render(label)
+		}
+	}
+	return fitWidth(" "+strings.Join(parts, " "), a.width)
 }
 
 func (a App) helpBar() string {
@@ -366,8 +445,9 @@ func (a App) statusLine() string {
 // ---------- command palette ----------
 
 var paletteCommands = []string{
-	"Dashboard", "Transactions", "Accounts", "Bills", "Reports", "Budgets", "Goals", "Settings",
-	"New transaction", "New bill", "Transfer", "Search transactions", "Backup now",
+	"Dashboard", "Transactions", "Accounts", "Recurring (bills)", "Reports", "Budgets", "Goals", "Settings",
+	"New transaction", "New bill", "New budget", "New goal", "Transfer", "Search transactions",
+	"Pay due bills", "Contribute to goal", "Export PDF report", "Backup now",
 }
 
 func (a App) paletteForm() *formModel {
@@ -381,44 +461,54 @@ func (a App) paletteForm() *formModel {
 }
 
 func (a *App) runPalette(cmd string) (string, error) {
-	c := strings.ToLower(strings.TrimSpace(cmd))
+	c := strings.TrimSpace(cmd)
 	if c == "" {
 		return "", errors.New("type a command")
 	}
-	match := strings.HasPrefix
+	ranked := rankMatches(c, paletteCommands)
+	if len(ranked) == 0 {
+		return "", fmt.Errorf("unknown command %q", cmd)
+	}
+	picked := ranked[0]
+
+	screens := map[string]screen{
+		"Dashboard": screenDashboard, "Transactions": screenTransactions, "Accounts": screenAccounts,
+		"Recurring (bills)": screenBills, "Reports": screenReports, "Budgets": screenBudgets,
+		"Goals": screenGoals, "Settings": screenSettings,
+	}
+	if sc, ok := screens[picked]; ok {
+		a.switchScreen(sc)
+		return "Switched to " + screenNames[sc], nil
+	}
+
+	dispatch := func(sc screen, key string) updateResult {
+		a.switchScreen(sc)
+		return a.updateScreen(keyMsg(key))
+	}
 	var res updateResult
-	switch {
-	case match(c, "dash"):
-		a.screen = screenDashboard
-	case match(c, "trans"):
-		a.screen = screenTransactions
-	case match(c, "acc"):
-		a.screen = screenAccounts
-	case match(c, "bill"):
-		a.screen = screenBills
-	case match(c, "rep"):
-		a.screen = screenReports
-	case match(c, "bud"):
-		a.screen = screenBudgets
-	case match(c, "goal"):
-		a.screen = screenGoals
-	case match(c, "set"):
-		a.screen = screenSettings
-	case match(c, "new t") || c == "add":
-		a.screen = screenTransactions
-		a.transactions.refresh()
-		res = a.updateScreen(keyMsg("n"))
-	case match(c, "new b"):
-		a.screen = screenBills
-		a.bills.refresh()
-		res = a.updateScreen(keyMsg("n"))
-	case match(c, "transfer"):
-		a.screen = screenTransactions
-		res = a.updateScreen(keyMsg("t"))
-	case match(c, "search"):
-		a.screen = screenTransactions
-		res = a.updateScreen(keyMsg("/"))
-	case match(c, "backup"):
+	switch picked {
+	case "New transaction":
+		res = dispatch(screenTransactions, "n")
+	case "New bill":
+		res = dispatch(screenBills, "n")
+	case "New budget":
+		res = dispatch(screenBudgets, "n")
+	case "New goal":
+		res = dispatch(screenGoals, "n")
+	case "Transfer":
+		res = dispatch(screenTransactions, "t")
+	case "Search transactions":
+		res = dispatch(screenTransactions, "/")
+	case "Pay due bills":
+		res = dispatch(screenBills, "P")
+	case "Contribute to goal":
+		if len(a.goals.goals) == 0 {
+			return "", errors.New("no goals yet")
+		}
+		res = dispatch(screenGoals, "c")
+	case "Export PDF report":
+		res = dispatch(screenReports, "p")
+	case "Backup now":
 		path, err := backup.Create(a.store.DB)
 		if err != nil {
 			return "", err
@@ -427,9 +517,18 @@ func (a *App) runPalette(cmd string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown command %q", cmd)
 	}
-	a.form = res.form
+	if res.isErr {
+		return "", errors.New(res.status)
+	}
+	if res.form != nil {
+		a.form = res.form
+	}
+	a.pushUndo(res.undo)
 	a.refreshCurrent()
-	return "Switched to " + screenNames[a.screen], nil
+	if res.status != "" {
+		return res.status, nil
+	}
+	return picked, nil
 }
 
 func (a App) View() string {
@@ -466,8 +565,13 @@ func (a App) View() string {
 	}
 
 	body := drawBox(content, contentW, bodyH)
-	if a.width >= 70 {
+	if a.width >= narrowWidth {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, a.sidebar(bodyH), " ", body)
 	}
-	return strings.Join([]string{a.headerLine(), body, a.statusLine(), a.helpBar()}, "\n")
+	lines := []string{a.headerLine()}
+	if a.width < narrowWidth {
+		lines = append(lines, a.compactTabs())
+	}
+	lines = append(lines, body, a.statusLine(), a.helpBar())
+	return strings.Join(lines, "\n")
 }

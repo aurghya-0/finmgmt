@@ -41,6 +41,14 @@ func Run(args []string) error {
 		return cmdDelete(args[1:])
 	case "import":
 		return cmdImport(args[1:])
+	case "rule", "rules":
+		return cmdRule(args[1:])
+	case "tag", "tags":
+		return cmdTag(args[1:])
+	case "filter", "filters":
+		return cmdFilter(args[1:])
+	case "fx":
+		return cmdFX(args[1:])
 	case "export":
 		return cmdExport(args[1:])
 	case "report":
@@ -51,7 +59,7 @@ func Run(args []string) error {
 		return cmdBudget(args[1:])
 	case "goal":
 		return cmdGoal(args[1:])
-	case "bill":
+	case "bill", "recurring":
 		return cmdBill(args[1:])
 	case "backup":
 		return cmdBackup(args[1:])
@@ -156,23 +164,36 @@ Usage:
   finmgmt tui                      launch the TUI
   finmgmt init                     create the database and seed defaults
 
-  finmgmt add -amount 12.50 -desc "Coffee" -account Cash -category Dining
-  finmgmt edit <id> [-amount] [-desc] [-account] [-category] [-date] [-in|-out] [-notes]
+  finmgmt add -amount 12.50 -desc "Coffee" -account Cash -category Dining [-tags work,trip]
+  finmgmt add -amount 45 -desc "Weekly shop" -account Cash -split "Groceries:30, Dining:15"
+  finmgmt edit <id> [-amount] [-desc] [-account] [-category|-split] [-date] [-in|-out] [-notes] [-tags]
   finmgmt transfer -from Checking -to Savings -amount 500
   finmgmt list [-month 2027-01] [-account Cash] [-category Dining] [-search coffee]
-                 [-direction in|out] [-from 2027-01-01] [-to 2027-01-31]
+                 [-direction in|out] [-tag work] [-from 2027-01-01] [-to 2027-01-31]
                  [-sort date|amount|account|category] [-limit 20]
   finmgmt rm <id>                  delete a transaction (or both sides of a transfer)
 
   finmgmt import statement.csv -account Checking [-sign auto|out|in] [-invert] [-dry-run]
+  finmgmt rule add -pattern "starbucks" -category Dining [-match contains|equals|regex]
+                     [-direction any|in|out] [-priority 100]
+  finmgmt rule list
+  finmgmt rule rm <id>
   finmgmt export [-out file.csv] [-month 2027-01] [-account Cash]
+
+  finmgmt tag add -name work
+  finmgmt tag list
+  finmgmt tag rm work
+  finmgmt filter save -name "Coffee" -month 2027-01 -search coffee [-tag work]
+  finmgmt filter list
+  finmgmt filter apply "Coffee"
+  finmgmt filter rm "Coffee"
 
   finmgmt report [-month 2027-01] [-trend 6] [-pdf report.pdf]
   finmgmt report -year 2027
   finmgmt report -from 2027-01 -to 2027-06
   finmgmt forecast [-days 30]      projected balance after upcoming bills
 
-  finmgmt budget set -category Groceries -amount 400
+  finmgmt budget set -category Groceries -amount 400 [-period monthly|quarterly|yearly] [-rollover]
   finmgmt budget list [-month 2027-01]
   finmgmt budget rm -category Groceries
   finmgmt goal add -name "Trip" -target 2000 [-saved 100] [-due 2027-06-01]
@@ -181,9 +202,14 @@ Usage:
   finmgmt goal edit <id> [-name] [-target] [-saved] [-due] [-notes]
   finmgmt goal rm <id>
 
-  finmgmt account add|list|edit|rm ...
+  finmgmt account add -name "Card" -type credit -balance 500 [-include=false] [-currency EUR]
+  finmgmt account list|edit|rm ...   (types: checking, savings, cash, credit, loan, investment, asset)
+  finmgmt fx set -base USD -quote EUR -rate 0.92 [-date 2027-01-01]
+  finmgmt fx list
+  finmgmt fx rm -base USD -quote EUR -date 2027-01-01
   finmgmt category add|list|rm ...
-  finmgmt bill add|list|edit|pay|due|post-due|toggle ...
+  finmgmt bill add|list|edit|pay|due|post-due|toggle ...   (alias: recurring)
+  finmgmt bill add -name Salary -amount 3200 -due 2027-01-01 -in -freq monthly
   finmgmt backup [list|create|restore <file|latest>]
   finmgmt config [get|set] ...
   finmgmt db path                  print the database location

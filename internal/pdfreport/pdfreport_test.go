@@ -218,3 +218,147 @@ func TestWrite(t *testing.T) {
 		t.Fatal("written file is not a PDF")
 	}
 }
+
+func TestSplitTransactionReportRows(t *testing.T) {
+	s := testStore(t)
+	cash, err := s.AccountByName("Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	groceries := mustCategory(t, s, "Groceries")
+	dining := mustCategory(t, s, "Dining")
+	if _, err := s.AddTransaction(model.NewTransaction{
+		AccountID: cash.ID, Amount: 45_00, Direction: "out", Description: "Weekly shop", Date: "2026-12-05",
+		Splits: []model.Split{
+			{CategoryID: *groceries, Amount: 30_00},
+			{CategoryID: *dining, Amount: 15_00, Note: "takeaway"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBudget(*groceries, 40_00); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Build(s, "2026-12", time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Expenses) != 2 {
+		t.Fatalf("expenses = %+v, want Groceries and Dining", rep.Expenses)
+	}
+	totals := map[string]int64{}
+	for _, e := range rep.Expenses {
+		totals[e.Category] = e.Total
+	}
+	if totals["Groceries"] != 30_00 || totals["Dining"] != 15_00 {
+		t.Errorf("expense totals = %v, want Groceries 3000 Dining 1500", totals)
+	}
+	if len(rep.Budgets) != 1 || rep.Budgets[0].Spent != 30_00 {
+		t.Errorf("budgets = %+v, want Groceries spent 3000", rep.Budgets)
+	}
+	if len(rep.Transactions) != 1 || len(rep.Transactions[0].Splits) != 2 {
+		t.Fatalf("transactions = %+v, want one with two split legs", rep.Transactions)
+	}
+
+	rows := splitLegRows(rep.Transactions[0], rep.Symbol)
+	if len(rows) != 2 {
+		t.Fatalf("split leg rows = %d, want 2", len(rows))
+	}
+	if rows[0][2] != "  Groceries" || rows[0][4] != "$30.00" || rows[0][3] != "  - split leg" {
+		t.Errorf("first split row = %v", rows[0])
+	}
+	if rows[1][2] != "  Dining" || rows[1][4] != "$15.00" || rows[1][3] != "  - takeaway" {
+		t.Errorf("second split row = %v", rows[1])
+	}
+
+	data, err := Render(rep)
+	if err != nil {
+		t.Fatalf("render split report: %v", err)
+	}
+	if !bytes.HasPrefix(data, []byte("%PDF-1.")) {
+		t.Fatal("not a PDF")
+	}
+}
+
+func TestReportAssetsLiabilities(t *testing.T) {
+	s := testStore(t)
+	fixture(t, s)
+	cardID, err := s.AddAccount("Card", "credit", 500_00)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, cardID, mustCategory(t, s, "Groceries"), 100_00, "out", "Card groceries", "2026-12-15")
+	rep, err := Build(s, "2026-12", time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, liabilities, err := s.NetWorthTotalsAt(monthEnd("2026-12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Assets != assets || rep.Liabilities != liabilities || rep.NetWorth != assets-liabilities {
+		t.Errorf("report assets/liabilities/net = %d/%d/%d, want %d/%d/%d",
+			rep.Assets, rep.Liabilities, rep.NetWorth, assets, liabilities, assets-liabilities)
+	}
+	if rep.Liabilities != 600_00 {
+		t.Errorf("liabilities = %d, want 60000 (credit opening 500 + charge 100)", rep.Liabilities)
+	}
+	if _, err := Render(rep); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+}
+
+func TestGoldenReport(t *testing.T) {
+	s := testStore(t)
+	fixture(t, s)
+	when := time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC)
+	rep, err := Build(s, "2026-12", when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Render(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Render twice to assert the output is deterministic for a fixed date.
+	again, err := Render(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, again) {
+		i := 0
+		for i < len(data) && i < len(again) && data[i] == again[i] {
+			i++
+		}
+		lo := i - 60
+		if lo < 0 {
+			lo = 0
+		}
+		hi1, hi2 := i+120, i+120
+		if hi1 > len(data) {
+			hi1 = len(data)
+		}
+		if hi2 > len(again) {
+			hi2 = len(again)
+		}
+		t.Fatalf("Render is not deterministic for a fixed Generated date at byte %d: first %q second %q", i, data[lo:hi1], again[lo:hi2])
+	}
+	golden := filepath.Join("testdata", "report-golden.pdf")
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden %s (regenerate with UPDATE_GOLDEN=1 go test ./internal/pdfreport -run TestGoldenReport): %v", golden, err)
+	}
+	if !bytes.Equal(data, want) {
+		t.Errorf("PDF report differs from golden %s (regenerate with UPDATE_GOLDEN=1 go test ./internal/pdfreport -run TestGoldenReport)", golden)
+	}
+}

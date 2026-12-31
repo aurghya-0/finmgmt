@@ -22,11 +22,17 @@ type settingItem struct {
 }
 
 type settingsModel struct {
-	store  *store.Store
-	sym    string
-	items  []settingItem
-	cursor int
-	offset int
+	store        *store.Store
+	sym          string
+	items        []settingItem
+	cursor       int
+	offset       int
+	rulesMode    bool
+	rules        rulesModel
+	tagsMode     bool
+	tags         tagsModel
+	filtersMode  bool
+	savedFilters savedFiltersModel
 }
 
 func newSettings(s *store.Store) settingsModel {
@@ -51,17 +57,74 @@ func (m *settingsModel) refresh() {
 	}
 	dataDir, _ := config.DataDir()
 	dbPath, _ := config.DBPath()
+	ruleCount := 0
+	if rules, err := m.store.Rules(); err == nil {
+		ruleCount = len(rules)
+	}
+	tagCount := 0
+	if tags, err := m.store.Tags(); err == nil {
+		tagCount = len(tags)
+	}
+	filterCount := 0
+	if fs, err := m.store.SavedFilters(); err == nil {
+		filterCount = len(fs)
+	}
 	m.items = []settingItem{
 		{key: "currency", label: "Currency", value: fmt.Sprintf("%s (%s)", m.store.Currency(), m.sym), editable: true, action: "edit"},
 		{key: "default_account", label: "Default account", value: def, editable: true, action: "edit"},
+		{key: "theme", label: "Theme", value: themeNameOrDefault(m.store.GetSetting("theme", "")), editable: true, action: "edit"},
+		{key: "rules", label: "Import rules", value: fmt.Sprintf("%d rule(s)", ruleCount), editable: true, action: "open"},
+		{key: "tags", label: "Tags", value: fmt.Sprintf("%d tag(s)", tagCount), editable: true, action: "open"},
+		{key: "saved_filters", label: "Saved filters", value: fmt.Sprintf("%d filter(s)", filterCount), editable: true, action: "open"},
 		{key: "backup", label: "Backup now", value: "last: " + latest, editable: true, action: "run"},
 		{key: "data_dir", label: "Data folder", value: dataDir},
 		{key: "db_path", label: "Database", value: dbPath},
+	}
+	switch {
+	case m.rulesMode:
+		m.rules.refresh()
+		return
+	case m.tagsMode:
+		m.tags.refresh()
+		return
+	case m.filtersMode:
+		m.savedFilters.refresh()
+		return
 	}
 	ensureVisible(&m.cursor, &m.offset, len(m.items), 1)
 }
 
 func (m *settingsModel) update(msg tea.KeyMsg, h int) updateResult {
+	if m.rulesMode {
+		if msg.String() == "esc" {
+			cursor, offset := m.cursor, m.offset
+			m.rulesMode = false
+			m.refresh()
+			m.cursor, m.offset = cursor, offset
+			return updateResult{status: "Settings"}
+		}
+		return m.rules.update(msg, h)
+	}
+	if m.tagsMode {
+		if msg.String() == "esc" {
+			cursor, offset := m.cursor, m.offset
+			m.tagsMode = false
+			m.refresh()
+			m.cursor, m.offset = cursor, offset
+			return updateResult{status: "Settings"}
+		}
+		return m.tags.update(msg, h)
+	}
+	if m.filtersMode {
+		if msg.String() == "esc" {
+			cursor, offset := m.cursor, m.offset
+			m.filtersMode = false
+			m.refresh()
+			m.cursor, m.offset = cursor, offset
+			return updateResult{status: "Settings"}
+		}
+		return m.savedFilters.update(msg, h)
+	}
 	rows := h - listChrome
 	switch msg.String() {
 	case "j", "down":
@@ -83,6 +146,20 @@ func (m *settingsModel) update(msg tea.KeyMsg, h int) updateResult {
 				return updateResult{form: m.currencyForm()}
 			case "default_account":
 				return updateResult{form: m.accountForm()}
+			case "theme":
+				return updateResult{form: m.themeForm()}
+			case "rules":
+				m.rules = newRules(m.store)
+				m.rulesMode = true
+				return updateResult{}
+			case "tags":
+				m.tags = newTags(m.store)
+				m.tagsMode = true
+				return updateResult{}
+			case "saved_filters":
+				m.savedFilters = newSavedFilters(m.store)
+				m.filtersMode = true
+				return updateResult{}
 			case "backup":
 				return updateResult{form: m.backupForm()}
 			}
@@ -93,6 +170,15 @@ func (m *settingsModel) update(msg tea.KeyMsg, h int) updateResult {
 }
 
 func (m *settingsModel) view(w, h int) string {
+	if m.rulesMode {
+		return m.rules.view(w, h)
+	}
+	if m.tagsMode {
+		return m.tags.view(w, h)
+	}
+	if m.filtersMode {
+		return m.savedFilters.view(w, h)
+	}
 	rows := h - listChrome
 	if rows < 1 {
 		rows = 1
@@ -176,5 +262,39 @@ func (m *settingsModel) backupForm() *formModel {
 			return "", err
 		}
 		return "Backup written to " + filepath.Base(path), nil
+	})
+}
+
+// themeNameOrDefault maps an unset or unknown theme setting to the default.
+func themeNameOrDefault(name string) string {
+	for _, n := range themeNames {
+		if n == name {
+			return n
+		}
+	}
+	return themeDefault
+}
+
+func (m *settingsModel) themeForm() *formModel {
+	specs := []fieldSpec{
+		{Label: "Theme", Options: themeNames, Value: themeNameOrDefault(m.store.GetSetting("theme", ""))},
+	}
+	return newForm("Theme", specs, func(v []string) (string, error) {
+		name := strings.ToLower(strings.TrimSpace(v[0]))
+		valid := false
+		for _, n := range themeNames {
+			if n == name {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return "", fmt.Errorf("unknown theme %q", v[0])
+		}
+		if err := m.store.SetSetting("theme", name); err != nil {
+			return "", err
+		}
+		applyTheme(name)
+		return "Theme set to " + name, nil
 	})
 }

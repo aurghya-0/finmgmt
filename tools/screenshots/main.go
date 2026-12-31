@@ -30,9 +30,15 @@ func main() {
 	}
 }
 
+// shotNow pins the clock for screenshot generation so regenerated SVGs are
+// byte-for-byte deterministic (CI checks for drift).
+var shotNow = time.Date(2027, 3, 15, 10, 0, 0, 0, time.UTC)
+
 func run() error {
 	// Force colors even though stdout is not a terminal.
 	lipgloss.SetColorProfile(termenv.ANSI256)
+	tui.SetClock(func() time.Time { return shotNow })
+	defer tui.SetClock(nil)
 
 	dir, err := os.MkdirTemp("", "finmgmt-shots")
 	if err != nil {
@@ -49,7 +55,7 @@ func run() error {
 	if err := s.Seed(); err != nil {
 		return err
 	}
-	if err := seedSample(s); err != nil {
+	if err := seedSample(s, shotNow); err != nil {
 		return err
 	}
 
@@ -88,8 +94,7 @@ func run() error {
 	return nil
 }
 
-func seedSample(s *store.Store) error {
-	now := time.Now()
+func seedSample(s *store.Store, now time.Time) error {
 	day := func(n int) string {
 		return time.Date(now.Year(), now.Month(), n, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
 	}

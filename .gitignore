@@ -7,3 +7,4 @@ finmgmt
 coverage.out
 dist/
 .commandcode/
+.idea/

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -19,18 +18,20 @@ import (
 )
 
 type reportsModel struct {
-	store   *store.Store
-	sym     string
-	month   string
-	summary model.MonthSummary
-	expense []model.CategoryTotal
-	income  []model.CategoryTotal
-	trend   []model.MonthSummary
-	top     []model.Transaction
+	store       *store.Store
+	sym         string
+	month       string
+	summary     model.MonthSummary
+	assets      int64
+	liabilities int64
+	expense     []model.CategoryTotal
+	income      []model.CategoryTotal
+	trend       []model.MonthSummary
+	top         []model.Transaction
 }
 
 func newReports(s *store.Store) reportsModel {
-	m := reportsModel{store: s, month: time.Now().Format("2006-01")}
+	m := reportsModel{store: s, month: clock().Format("2006-01")}
 	m.refresh()
 	return m
 }
@@ -38,6 +39,7 @@ func newReports(s *store.Store) reportsModel {
 func (m *reportsModel) refresh() {
 	m.sym = m.store.CurrencySymbol()
 	m.summary, _ = m.store.MonthSummary(m.month)
+	m.assets, m.liabilities, _ = m.store.NetWorthTotalsAt(monthEndDate(m.month))
 	m.expense, _ = m.store.CategoryBreakdown(m.month, "out")
 	m.income, _ = m.store.CategoryBreakdown(m.month, "in")
 	m.trend, _ = m.store.MonthlyTotals(6, m.month)
@@ -118,6 +120,13 @@ func (m *reportsModel) view(w, h int) string {
 		{"NET", signedMoney(m.summary.Net(), m.sym), netStyle(m.summary.Net())},
 	}, w))
 	b.WriteString("\n")
+	netWorth := m.assets - m.liabilities
+	b.WriteString(renderCards([]cardData{
+		{"NET WORTH", money.Format(netWorth, m.sym), netStyle(netWorth)},
+		{"ASSETS", money.Format(m.assets, m.sym), styleGood},
+		{"LIABILITIES", money.Format(m.liabilities, m.sym), styleBad},
+	}, w))
+	b.WriteString("\n")
 
 	m.categoryLines(&b, "Expenses by category", m.expense, w, styleBad)
 	m.categoryLines(&b, "Income by category", m.income, w, styleGood)
@@ -139,8 +148,12 @@ func (m *reportsModel) view(w, h int) string {
 			if desc == "" {
 				desc = t.CategoryName
 			}
+			rowSym := m.sym
+			if t.Currency != "" {
+				rowSym = money.Symbol(t.Currency)
+			}
 			b.WriteString(tableRow([]string{
-				t.Date, desc, money.Format(t.Amount, m.sym),
+				t.Date, desc, money.Format(t.Amount, rowSym),
 			}, cols, w, false, 2, styleBad) + "\n")
 		}
 	}

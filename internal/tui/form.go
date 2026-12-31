@@ -19,7 +19,8 @@ type fieldSpec struct {
 	Value       string
 	Placeholder string
 	Suggestions []string
-	Options     []string // when non-empty the field is a selector
+	Options     []string           // when non-empty the field is a selector
+	Validate    func(string) error // optional inline validator for text fields
 }
 
 type field struct {
@@ -27,6 +28,7 @@ type field struct {
 	input    textinput.Model
 	options  []string
 	selected int
+	validate func(string) error
 }
 
 func (f *field) isSelect() bool { return len(f.options) > 0 }
@@ -53,6 +55,7 @@ type formModel struct {
 	fields    []field
 	focus     int
 	err       string
+	errAt     int // field index the error belongs to; -1 when form-level
 	onSubmit  func([]string) (string, error)
 	onConfirm func() (string, error)
 	// undo, when set, restores whatever the action removed.
@@ -63,9 +66,9 @@ type formModel struct {
 }
 
 func newForm(title string, specs []fieldSpec, onSubmit func([]string) (string, error)) *formModel {
-	f := &formModel{title: title, onSubmit: onSubmit}
+	f := &formModel{title: title, onSubmit: onSubmit, errAt: -1}
 	for _, sp := range specs {
-		fl := field{label: sp.Label}
+		fl := field{label: sp.Label, validate: sp.Validate}
 		if len(sp.Options) > 0 {
 			fl.options = sp.Options
 			for i, o := range sp.Options {
@@ -93,7 +96,7 @@ func newForm(title string, specs []fieldSpec, onSubmit func([]string) (string, e
 }
 
 func newConfirm(title string, onConfirm func() (string, error)) *formModel {
-	return &formModel{title: title, onConfirm: onConfirm}
+	return &formModel{title: title, onConfirm: onConfirm, errAt: -1}
 }
 
 func (f *formModel) focusFirstText() {
@@ -128,13 +131,51 @@ func (f *formModel) cycleOption(delta int) {
 	fl.selected = (fl.selected + delta + len(fl.options)) % len(fl.options)
 }
 
+// validateField runs the inline validator for field i, if any. On failure the
+// error is attached to that field for display.
+func (f *formModel) validateField(i int) error {
+	if i < 0 || i >= len(f.fields) {
+		return nil
+	}
+	fl := &f.fields[i]
+	if fl.validate == nil || fl.isSelect() {
+		return nil
+	}
+	if err := fl.validate(fl.value()); err != nil {
+		f.err = err.Error()
+		f.errAt = i
+		return err
+	}
+	return nil
+}
+
+// validateAll validates every text field and reports the first problem.
+func (f *formModel) validateAll() error {
+	for i := range f.fields {
+		if err := f.validateField(i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *formModel) clearErr() {
+	f.err = ""
+	f.errAt = -1
+}
+
 func (f *formModel) update(msg tea.Msg) tea.Cmd {
 	if k, ok := msg.(tea.KeyMsg); ok && len(f.fields) > 0 {
 		switch k.String() {
 		case "tab", "down":
+			if f.validateField(f.focus) != nil {
+				return nil
+			}
+			f.clearErr()
 			f.moveFocus(1)
 			return nil
 		case "shift+tab", "up":
+			f.clearErr()
 			f.moveFocus(-1)
 			return nil
 		}
@@ -152,8 +193,13 @@ func (f *formModel) update(msg tea.Msg) tea.Cmd {
 	if len(f.fields) == 0 {
 		return nil
 	}
+	fl := &f.fields[f.focus]
+	before := fl.value()
 	var cmd tea.Cmd
-	f.fields[f.focus].input, cmd = f.fields[f.focus].input.Update(msg)
+	fl.input, cmd = fl.input.Update(msg)
+	if fl.value() != before && f.err != "" && f.errAt == f.focus {
+		f.clearErr()
+	}
 	return cmd
 }
 
@@ -213,11 +259,14 @@ func (f *formModel) view(w int) string {
 		} else {
 			lines = append(lines, "  "+fl.input.View())
 		}
+		if f.err != "" && f.errAt == i {
+			lines = append(lines, "    "+styleErr.Render(f.err))
+		}
 		if i != len(f.fields)-1 {
 			lines = append(lines, "")
 		}
 	}
-	if f.err != "" {
+	if f.err != "" && f.errAt < 0 {
 		lines = append(lines, "", styleErr.Render(f.err))
 	}
 	lines = append(lines, "", styleHelp.Render("tab next · ←/→ change option · enter save · esc cancel"))

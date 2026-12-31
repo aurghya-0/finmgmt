@@ -164,7 +164,7 @@ func TestInitAndDoctor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantContains(t, out, "finmgmt ", "database", path, "(ok)", "backups", "records", "currency")
+	wantContains(t, out, "finmgmt ", "database", path, "(ok)", "integrity  ok", "backups", "records", "currency")
 }
 
 func TestAccountCommands(t *testing.T) {
@@ -1020,4 +1020,608 @@ func TestPrintTableAndBars(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantContains(t, out, "Dining", "Groceries", "$12.00", "$24.00")
+}
+
+func TestRuleCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "rule", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No import rules")
+
+	out, err = run(t, "rule", "add", "-pattern", "starbucks", "-category", "Dining", "-priority", "10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added rule #1", "starbucks", "Dining", "contains", "any")
+
+	out, err = run(t, "rule", "add", "-pattern", "^ACME\\s+PAY", "-match", "regex", "-direction", "in", "-category", "Salary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "regex", "in", "Salary")
+
+	out, err = run(t, "rule", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "starbucks", "Dining", "regex", "Salary")
+
+	// Import integration: the rule wins over the CSV Category column.
+	csvPath := filepath.Join(t.TempDir(), "stmt.csv")
+	if err := os.WriteFile(csvPath, []byte("Date,Description,Amount,Category\n2027-01-05,Starbucks downtown,-4.50,Groceries\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "import", csvPath, "-account", "Cash"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "list", "-search", "Starbucks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Dining")
+
+	_, err = run(t, "rule", "add", "-category", "Dining")
+	wantErr(t, err, "-pattern is required")
+	_, err = run(t, "rule", "add", "-pattern", "x")
+	wantErr(t, err, "-category is required")
+	_, err = run(t, "rule", "add", "-pattern", "x", "-category", "Dining", "-match", "glob")
+	wantErr(t, err, "match must be")
+	_, err = run(t, "rule", "add", "-pattern", "x", "-category", "Dining", "-direction", "sideways")
+	wantErr(t, err, "direction must be")
+	_, err = run(t, "rule", "add", "-pattern", "(", "-match", "regex", "-category", "Dining")
+	wantErr(t, err, "invalid regex")
+	_, err = run(t, "rule", "add", "-pattern", "x", "-category", "Missing")
+	wantErr(t, err, "no category named")
+
+	out, err = run(t, "rule", "rm", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted rule #1")
+	_, err = run(t, "rule", "rm", "999")
+	wantErr(t, err, "no rule with id")
+	_, err = run(t, "rule", "rm", "abc")
+	wantErr(t, err, "invalid rule id")
+	_, err = run(t, "rule", "rm")
+	wantErr(t, err, "rule id is required")
+	_, err = run(t, "rule", "bogus")
+	wantErr(t, err, "unknown rule subcommand")
+}
+
+func TestRecurringIncomeCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "bill", "add", "-name", "Salary", "-amount", "3200", "-due", "2027-01-01",
+		"-account", "Cash", "-category", "Salary", "-in", "-freq", "monthly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "recurring income", "Salary", "$3,200.00")
+
+	out, err = run(t, "bill", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Salary", "$3,200.00", "in")
+
+	out, err = run(t, "recurring", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Salary")
+
+	out, err = run(t, "bill", "pay", "1", "-date", "2027-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Paid", "Salary", "next due 2027-02-01")
+
+	out, err = run(t, "list", "-direction", "in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Salary", "3,200.00")
+
+	out, err = run(t, "bill", "edit", "1", "-name", "Paycheck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Paycheck", "in")
+
+	out, err = run(t, "bill", "edit", "1", "-out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "out")
+	out, err = run(t, "bill", "edit", "1", "-in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "in")
+
+	_, err = run(t, "bill", "add", "-name", "X", "-amount", "1", "-account", "Cash", "-in", "-out")
+	wantErr(t, err, "cannot be used together")
+	_, err = run(t, "bill", "edit", "1", "-in", "-out")
+	wantErr(t, err, "cannot be used together")
+
+	// Forecast nets recurring income against bills.
+	today := time.Now().Format("2006-01-02")
+	if _, err := run(t, "bill", "add", "-name", "Bonus", "-amount", "1000", "-due", today, "-account", "Cash", "-in"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "bill", "add", "-name", "Rent", "-amount", "300", "-due", today, "-account", "Cash"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "forecast", "-days", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Income next 30 days", "$1,000.00", "Bills next 30 days", "$300.00", "Projected balance", "$3,900.00")
+}
+
+func TestSplitCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "add", "-amount", "45", "-desc", "Weekly shop", "-account", "Cash",
+		"-split", "Groceries:30, Dining:15", "-date", "2027-01-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added transaction #1")
+
+	out, err = run(t, "list", "-month", "2027-01", "-search", "Weekly shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Split:", "Groceries", "Dining", "-$45.00")
+
+	out, err = run(t, "list", "-month", "2027-01", "-category", "Dining")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Weekly shop")
+
+	if _, err := run(t, "budget", "set", "-category", "Groceries", "-amount", "100"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "budget", "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Groceries", "$100.00", "$30.00", "$70.00")
+
+	out, err = run(t, "report", "-month", "2027-01", "-trend", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Groceries", "Dining", "$30.00", "$15.00")
+
+	// Edit replaces the split legs.
+	out, err = run(t, "edit", "1", "-split", "Groceries:20, Dining:25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Updated transaction #1", "-$45.00")
+
+	_, err = run(t, "edit", "1", "-amount", "50")
+	wantErr(t, err, "add up to")
+
+	// Editing to a plain category clears the splits.
+	if _, err := run(t, "edit", "1", "-category", "Groceries"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Weekly shop", "Groceries")
+	if strings.Contains(out, "Split:") {
+		t.Errorf("transaction should no longer be split:\n%s", out)
+	}
+
+	_, err = run(t, "add", "-amount", "45", "-account", "Cash", "-category", "Groceries",
+		"-split", "Groceries:20, Dining:25")
+	wantErr(t, err, "either -category or -split")
+	_, err = run(t, "add", "-amount", "45", "-account", "Cash", "-split", "Groceries:99, Dining:1")
+	wantErr(t, err, "add up to")
+	_, err = run(t, "add", "-amount", "45", "-account", "Cash", "-split", "Groceries:10")
+	wantErr(t, err, "at least two")
+	_, err = run(t, "add", "-amount", "45", "-account", "Cash", "-split", "Groceries:30, Missing:15")
+	wantErr(t, err, "unknown category")
+	_, err = run(t, "edit", "1", "-category", "Groceries", "-split", "Groceries:20, Dining:25")
+	wantErr(t, err, "either -category or -split")
+}
+
+func TestBudgetPeriodAndRolloverCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "budget", "set", "-category", "Groceries", "-amount", "100",
+		"-period", "quarterly", "-rollover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Budget for Groceries set to $100.00/quarter with rollover")
+
+	if _, err := run(t, "add", "-amount", "20", "-desc", "Jan shop", "-account", "Cash",
+		"-category", "Groceries", "-date", "2027-01-10"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "add", "-amount", "30", "-desc", "Feb shop", "-account", "Cash",
+		"-category", "Groceries", "-date", "2027-02-10"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err = run(t, "budget", "list", "-month", "2027-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Budgets for May 2027", "Groceries", "quarterly", "$100.00", "$50.00", "$150.00")
+
+	out, err = run(t, "budget", "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Groceries", "quarterly", "$50.00")
+
+	// Changing the amount without flags preserves period and rollover.
+	out, err = run(t, "budget", "set", "-category", "Groceries", "-amount", "200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Budget for Groceries set to $200.00/quarter with rollover")
+
+	_, err = run(t, "budget", "set", "-category", "Groceries", "-amount", "1", "-period", "weekly")
+	wantErr(t, err, "period must be one of")
+}
+
+func TestTagCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "tag", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No tags")
+
+	out, err = run(t, "tag", "add", "-name", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Added tag "work"`)
+	_, err = run(t, "tag", "add", "-name", "WORK")
+	wantErr(t, err, "already exists")
+	_, err = run(t, "tag", "add")
+	wantErr(t, err, "-name is required")
+
+	if _, err := run(t, "add", "-amount", "12.50", "-desc", "Coffee", "-account", "Cash",
+		"-category", "Dining", "-date", "2027-01-15", "-tags", "work, trip"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "tag", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "work", "trip")
+
+	out, err = run(t, "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "TAGS", "trip,work")
+
+	out, err = run(t, "list", "-month", "2027-01", "-tag", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Coffee")
+	out, err = run(t, "list", "-month", "2027-01", "-tag", "work,trip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Coffee")
+	out, err = run(t, "list", "-month", "2027-01", "-search", "tag:work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Coffee")
+	out, err = run(t, "list", "-tag", "work", "-tag", "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No transactions.")
+
+	if _, err := run(t, "edit", "1", "-tags", "work"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "list", "-month", "2027-01", "-tag", "trip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No transactions.")
+	if _, err := run(t, "edit", "1", "-tags", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err = run(t, "tag", "rm", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Deleted tag "work"`)
+	_, err = run(t, "tag", "rm", "work")
+	wantErr(t, err, "no tag named")
+	_, err = run(t, "tag", "rm", "999")
+	wantErr(t, err, "no tag with id")
+	_, err = run(t, "tag", "rm")
+	wantErr(t, err, "required")
+	_, err = run(t, "tag", "bogus")
+	wantErr(t, err, "unknown tag subcommand")
+}
+
+func TestSavedFilterCommands(t *testing.T) {
+	initCLI(t)
+
+	if _, err := run(t, "add", "-amount", "12.50", "-desc", "Coffee", "-account", "Cash",
+		"-category", "Dining", "-date", "2027-01-15", "-tags", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "add", "-amount", "20", "-desc", "Bus", "-account", "Cash",
+		"-category", "Dining", "-date", "2027-01-16", "-tags", "trip"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, "filter", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No saved filters")
+
+	out, err = run(t, "filter", "save", "-name", "Coffee", "-month", "2027-01", "-search", "coffee", "-tag", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Saved filter "Coffee"`, "month=2027-01 tags=work search=coffee")
+
+	out, err = run(t, "filter", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Coffee", "month=2027-01")
+
+	out, err = run(t, "filter", "apply", "Coffee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Applied filter "Coffee"`, "Coffee", "1 transaction(s)")
+
+	out, err = run(t, "filter", "apply", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Applied filter "Coffee"`, "1 transaction(s)")
+
+	// Saving with a different case updates in place.
+	out, err = run(t, "filter", "save", "-name", "coffee", "-month", "2027-01", "-search", "bus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "(#1)", "search=bus")
+	out, err = run(t, "filter", "apply", "Coffee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Bus", "1 transaction(s)")
+
+	out, err = run(t, "filter", "rm", "Coffee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Deleted filter "Coffee"`)
+	_, err = run(t, "filter", "apply", "Coffee")
+	wantErr(t, err, "no saved filter named")
+	_, err = run(t, "filter", "apply", "1")
+	wantErr(t, err, "no saved filter with id")
+	_, err = run(t, "filter", "rm", "Coffee")
+	wantErr(t, err, "no saved filter named")
+	_, err = run(t, "filter", "apply")
+	wantErr(t, err, "required")
+	_, err = run(t, "filter", "rm")
+	wantErr(t, err, "required")
+	_, err = run(t, "filter", "save", "-search", "x")
+	wantErr(t, err, "-name is required")
+	_, err = run(t, "filter", "save", "-name", "x", "-account", "Missing")
+	wantErr(t, err, "unknown account")
+	_, err = run(t, "filter", "save", "-name", "x", "-month", "bad")
+	wantErr(t, err, "invalid month")
+	_, err = run(t, "filter", "save", "-name", "x", "-direction", "sideways")
+	wantErr(t, err, "direction must be")
+	_, err = run(t, "filter", "save", "-name", "x", "-sort", "bogus")
+	wantErr(t, err, "sort must be")
+	_, err = run(t, "filter", "save", "-name", "x", "-from", "bad")
+	wantErr(t, err, "invalid from date")
+	_, err = run(t, "filter", "bogus")
+	wantErr(t, err, "unknown filter subcommand")
+}
+
+func TestAssetLiabilityCommands(t *testing.T) {
+	initCLI(t)
+
+	if _, err := run(t, "account", "add", "-name", "Checking", "-type", "checking", "-balance", "1000"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "account", "add", "-name", "Card", "-type", "credit", "-balance", "500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added account", "Card", "$500.00")
+
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Card", "credit", "$500.00", "Assets:", "Liabilities:", "Total:")
+
+	// A credit charge increases the amount owed and lowers net worth.
+	if _, err := run(t, "add", "-amount", "100", "-desc", "Groceries", "-account", "Card",
+		"-category", "Groceries", "-date", "2027-01-15"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Card", "credit", "$600.00", "Assets: $1,000.00", "Liabilities: $600.00", "$400.00")
+
+	out, err = run(t, "report", "-month", "2027-01", "-trend", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Assets", "$1,000.00", "Liabilities", "$600.00", "Net worth", "$400.00")
+
+	// Paying the card from checking keeps net worth unchanged.
+	if _, err := run(t, "transfer", "-from", "Checking", "-to", "Card", "-amount", "200",
+		"-date", "2027-01-16"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Assets: $800.00", "Liabilities: $400.00", "$400.00")
+
+	// Exclude an account from net worth.
+	out, err = run(t, "account", "edit", "Card", "-include=false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "excluded from net worth")
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "credit (excluded)", "Assets: $800.00", "Liabilities: $0.00", "$800.00")
+
+	_, err = run(t, "account", "add", "-name", "Bad", "-type", "wallet")
+	wantErr(t, err, "account type must be one of")
+	_, err = run(t, "account", "edit", "Card", "-type", "wallet")
+	wantErr(t, err, "account type must be one of")
+}
+
+func TestMultiCurrencyCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "account", "add", "-name", "Euro", "-type", "checking", "-balance", "100", "-currency", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Euro", "€100.00")
+
+	out, err = run(t, "fx", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No exchange rates")
+
+	// Doctor flags the missing rate for the foreign account.
+	out, err = run(t, "doctor")
+	wantErr(t, err, "missing exchange rates")
+	wantContains(t, out, "rates", "missing EUR→USD")
+
+	// Validation errors.
+	_, err = run(t, "fx", "set", "-base", "EUR", "-quote", "USD")
+	wantErr(t, err, "required")
+	_, err = run(t, "fx", "set", "-base", "EUR", "-quote", "USD", "-rate", "nope")
+	wantErr(t, err, "invalid rate")
+	_, err = run(t, "fx", "set", "-base", "EUR", "-quote", "EUR", "-rate", "1")
+	wantErr(t, err, "must differ")
+	_, err = run(t, "fx", "set", "-base", "EUR", "-quote", "XYZ", "-rate", "1")
+	wantErr(t, err, "unknown currency")
+	_, err = run(t, "fx", "set", "-base", "EUR", "-quote", "USD", "-rate", "1", "-date", "bad")
+	wantErr(t, err, "invalid date")
+
+	out, err = run(t, "fx", "set", "-base", "EUR", "-quote", "USD", "-rate", "1.1", "-date", "2000-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Set FX rate: 1 EUR = 1.1 USD on 2000-01-01")
+
+	out, err = run(t, "fx", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "EUR", "USD", "1.1", "2000-01-01")
+
+	out, err = run(t, "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "rates      ok")
+
+	// Account list shows native balances and converted net worth.
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "CURRENCY", "EUR", "€100.00", "Assets: $110.00", "Liabilities: $0.00", "Total: $110.00 (net worth)")
+
+	// Transactions show their account's currency; reports/budgets convert.
+	if _, err := run(t, "add", "-amount", "10", "-desc", "US lunch", "-account", "Cash",
+		"-category", "Groceries", "-date", "2027-01-10"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "add", "-amount", "10", "-desc", "EU lunch", "-account", "Euro",
+		"-category", "Groceries", "-date", "2027-01-12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "-€10.00")
+
+	out, err = run(t, "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "-$10.00", "-€10.00")
+
+	out, err = run(t, "report", "-month", "2027-01", "-trend", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Expenses   $21.00", "Assets", "Liabilities", "Net worth")
+
+	if _, err := run(t, "budget", "set", "-category", "Groceries", "-amount", "100"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "budget", "list", "-month", "2027-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Groceries", "$100.00", "$21.00", "$79.00")
+
+	// Changing the display currency converts via the inverse rate.
+	out, err = run(t, "config", "set", "currency", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "currency = EUR")
+	out, err = run(t, "account", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "€90.00", "-$10.00", "Assets: €80.91", "Total: €80.91 (net worth)")
+
+	out, err = run(t, "fx", "rm", "-base", "EUR", "-quote", "USD", "-date", "2000-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted FX rate EUR→USD on 2000-01-01")
+	_, err = run(t, "fx", "rm", "-base", "EUR", "-quote", "USD", "-date", "2000-01-01")
+	wantErr(t, err, "no rate for")
+	_, err = run(t, "fx", "rm", "-base", "EUR")
+	wantErr(t, err, "required")
+	_, err = run(t, "fx", "bogus")
+	wantErr(t, err, "unknown fx subcommand")
+	_, err = run(t, "account", "add", "-name", "Bad", "-currency", "XYZ")
+	wantErr(t, err, "unknown currency")
 }

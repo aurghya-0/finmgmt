@@ -2,6 +2,7 @@
 package csvio
 
 import (
+	"database/sql"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -151,7 +152,8 @@ func cell(row []string, i int) string {
 
 // Import reads a bank statement and adds its rows to account. Rows that match
 // an existing transaction (same date, amount, direction and description) are
-// skipped.
+// skipped. Categories are assigned from the first matching import rule, then
+// from the CSV category column; rules take precedence over the file.
 func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptions) (ImportResult, error) {
 	var res ImportResult
 	data, err := io.ReadAll(r)
@@ -188,6 +190,19 @@ func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptio
 	if sign == "" {
 		sign = "auto"
 	}
+
+	matcher, err := s.NewRuleMatcher()
+	if err != nil {
+		return res, err
+	}
+
+	// Parse and validate all rows first. Category lookups run before the write
+	// transaction because the connection pool has a single connection.
+	type pending struct {
+		rowNum int
+		tx     model.NewTransaction
+	}
+	var pendingRows []pending
 	for i, row := range rows {
 		rowNum := i + 2
 		if i == 0 && len(rows) == len(records) {
@@ -251,36 +266,85 @@ func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptio
 		}
 
 		var catID *int64
-		if name := strings.TrimSpace(cell(row, cols.category)); name != "" {
+		if ruleCat, ok := matcher.Match(desc, direction); ok {
+			id := ruleCat
+			catID = &id
+		} else if name := strings.TrimSpace(cell(row, cols.category)); name != "" {
 			if c, err := s.CategoryByName(name); err == nil {
 				catID = &c.ID
 			}
 		}
 
-		exists, err := s.TransactionExists(account.ID, date, amount, direction, desc)
-		if err != nil {
-			return res, err
-		}
-		if exists {
-			res.Skipped++
-			continue
-		}
-		if opts.DryRun {
-			res.Imported++
-			continue
-		}
-		if _, err := s.AddTransaction(model.NewTransaction{
+		pendingRows = append(pendingRows, pending{rowNum: rowNum, tx: model.NewTransaction{
 			AccountID: account.ID, CategoryID: catID, Amount: amount,
 			Direction: direction, Description: desc, Date: date,
-		}); err != nil {
-			res.Failed++
-			if len(res.Errors) < 10 {
-				res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", rowNum, err))
-			}
-			continue
-		}
-		res.Imported++
+		}})
 	}
+
+	// Dedupe against the database and rows already accepted in this run. The
+	// whole write is one transaction: any database error rolls back the batch.
+	seen := map[string]bool{}
+	dedupeKey := func(t model.NewTransaction) string {
+		return fmt.Sprintf("%s\x00%d\x00%s\x00%s", t.Date, t.Amount, t.Direction, t.Description)
+	}
+	exists := func(check func() (bool, error), key string) (bool, error) {
+		if seen[key] {
+			return true, nil
+		}
+		return check()
+	}
+
+	if opts.DryRun {
+		for _, p := range pendingRows {
+			key := dedupeKey(p.tx)
+			dup, err := exists(func() (bool, error) {
+				return s.TransactionExists(account.ID, p.tx.Date, p.tx.Amount, p.tx.Direction, p.tx.Description)
+			}, key)
+			if err != nil {
+				return res, err
+			}
+			if dup {
+				res.Skipped++
+				continue
+			}
+			seen[key] = true
+			res.Imported++
+		}
+		return res, nil
+	}
+
+	imported, skipped := 0, 0
+	err = s.WithTx(func(tx *sql.Tx) error {
+		for _, p := range pendingRows {
+			key := dedupeKey(p.tx)
+			dup, err := exists(func() (bool, error) {
+				return s.TransactionExistsTx(tx, account.ID, p.tx.Date, p.tx.Amount, p.tx.Direction, p.tx.Description)
+			}, key)
+			if err != nil {
+				return err
+			}
+			if dup {
+				skipped++
+				continue
+			}
+			if _, err := s.AddTransactionTx(tx, p.tx); err != nil {
+				res.Failed++
+				if len(res.Errors) < 10 {
+					res.Errors = append(res.Errors, fmt.Sprintf("row %d: %v", p.rowNum, err))
+				}
+				return err
+			}
+			seen[key] = true
+			imported++
+		}
+		return nil
+	})
+	if err != nil {
+		res.Imported = 0
+		return res, err
+	}
+	res.Imported += imported
+	res.Skipped += skipped
 	return res, nil
 }
 

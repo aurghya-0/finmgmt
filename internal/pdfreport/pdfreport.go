@@ -24,6 +24,8 @@ type Report struct {
 	Symbol       string // display symbol, e.g. $
 	Generated    time.Time
 	Summary      model.MonthSummary
+	Assets       int64
+	Liabilities  int64
 	NetWorth     int64
 	Expenses     []model.CategoryTotal
 	Income       []model.CategoryTotal
@@ -59,9 +61,10 @@ func Build(s *store.Store, month string, generated time.Time) (Report, error) {
 	if rep.Trend, err = s.MonthlyTotals(6, month); err != nil {
 		return rep, err
 	}
-	if rep.NetWorth, err = s.NetWorthAt(monthEnd(month)); err != nil {
+	if rep.Assets, rep.Liabilities, err = s.NetWorthTotalsAt(monthEnd(month)); err != nil {
 		return rep, err
 	}
+	rep.NetWorth = rep.Assets - rep.Liabilities
 	if rep.Transactions, err = s.Transactions(store.TransactionFilter{Month: month}); err != nil {
 		return rep, err
 	}
@@ -84,6 +87,8 @@ func Render(rep Report) ([]byte, error) {
 	pdf.SetAuthor("finmgmt", false)
 	pdf.SetCreator("finmgmt", false)
 	pdf.SetCreationDate(rep.Generated)
+	pdf.SetModificationDate(rep.Generated)
+	pdf.SetCatalogSort(true)
 	pdf.AliasNbPages("{nb}")
 
 	r := &renderer{pdf: pdf, tr: pdf.UnicodeTranslatorFromDescriptor(""), rep: rep}
@@ -257,7 +262,7 @@ func (r *renderer) titleBlock() {
 	p.CellFormat(contentW, 6,
 		r.text(fmt.Sprintf("Generated %s  ·  All amounts in %s", r.rep.Generated.Format("2 Jan 2006 15:04"), currency)),
 		"", 1, "L", false, 0, "")
-	p.Ln(4)
+	p.Ln(2)
 }
 
 func (r *renderer) cards() {
@@ -303,6 +308,23 @@ func (r *renderer) facts() {
 	}
 	parts = append(parts, "Net worth "+money.Format(r.rep.NetWorth, r.rep.Symbol)+" at month end")
 	p.CellFormat(contentW, 5, r.text(strings.Join(parts, "   ·   ")), "", 1, "L", false, 0, "")
+	r.font("B", 8)
+	r.textColor(muted)
+	p.CellFormat(28, 5, r.text("ASSETS"), "", 0, "L", false, 0, "")
+	p.CellFormat(28, 5, r.text("LIABILITIES"), "", 0, "L", false, 0, "")
+	p.CellFormat(28, 5, r.text("NET WORTH"), "", 0, "L", false, 0, "")
+	p.Ln(5)
+	r.font("", 9)
+	r.textColor(ink)
+	p.CellFormat(28, 5, r.text(money.Format(r.rep.Assets, r.rep.Symbol)), "", 0, "L", false, 0, "")
+	p.CellFormat(28, 5, r.text(money.Format(r.rep.Liabilities, r.rep.Symbol)), "", 0, "L", false, 0, "")
+	nwColor := good
+	if r.rep.NetWorth < 0 {
+		nwColor = bad
+	}
+	r.textColor(nwColor)
+	p.CellFormat(28, 5, r.text(money.Format(r.rep.NetWorth, r.rep.Symbol)), "", 1, "L", false, 0, "")
+	r.textColor(muted)
 	p.Ln(1)
 }
 
@@ -316,7 +338,7 @@ func (r *renderer) ensure(h float64) {
 func (r *renderer) sectionTitle(title string) {
 	r.ensure(18)
 	p := r.pdf
-	p.Ln(4)
+	p.Ln(2.5)
 	r.font("B", 12)
 	r.textColor(ink)
 	p.CellFormat(contentW, 6, r.text(title), "", 1, "L", false, 0, "")
@@ -524,6 +546,8 @@ func (r *renderer) transactionsSection() {
 		category := t.CategoryName
 		if t.TransferGroup != "" {
 			category = "Transfer"
+		} else if len(t.Splits) > 0 {
+			category = "Split"
 		}
 		if category == "" {
 			category = "-"
@@ -539,12 +563,39 @@ func (r *renderer) transactionsSection() {
 		if t.Direction == "out" {
 			c = bad
 		}
+		txSym := r.rep.Symbol
+		if t.Currency != "" {
+			txSym = money.Symbol(t.Currency)
+		}
 		r.tableRow(cols, []string{
 			t.Date,
 			t.AccountName,
 			category,
 			desc,
-			money.Signed(t.Amount, t.Direction, r.rep.Symbol),
+			money.Signed(t.Amount, t.Direction, txSym),
 		}, &c, i%2 == 1)
+		for _, leg := range splitLegRows(t, r.rep.Symbol) {
+			r.tableRow(cols, leg, nil, false)
+		}
 	}
+}
+
+// splitLegRows builds the indented table rows shown under a split transaction
+// in the PDF transactions table.
+func splitLegRows(t model.Transaction, symbol string) [][]string {
+	rows := make([][]string, 0, len(t.Splits))
+	for _, sp := range t.Splits {
+		note := sp.Note
+		if note == "" {
+			note = "split leg"
+		}
+		rows = append(rows, []string{
+			"",
+			"",
+			"  " + sp.CategoryName,
+			"  - " + note,
+			money.Format(sp.Amount, symbol),
+		})
+	}
+	return rows
 }

@@ -63,6 +63,12 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+      - name: Check README screenshots are up to date
+        run: |
+          go run ./tools/screenshots
+          git diff --exit-code -- docs/screenshots
+      - name: Fuzz CSV import (30s)
+        run: go test ./internal/csvio -run=^$ -fuzz=FuzzImport -fuzztime=30s
       - name: Check go.mod tidiness
         run: |
           go mod tidy

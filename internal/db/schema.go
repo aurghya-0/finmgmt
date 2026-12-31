@@ -78,14 +78,109 @@ var migrations = [][]string{
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		)`,
 	},
+	// v3: CSV import auto-categorization rules.
+	{
+		`CREATE TABLE import_rules (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			pattern     TEXT NOT NULL,
+			match_kind  TEXT NOT NULL DEFAULT 'contains'
+				CHECK (match_kind IN ('contains', 'equals', 'regex')),
+			category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+			direction   TEXT NOT NULL DEFAULT 'any'
+				CHECK (direction IN ('any', 'in', 'out')),
+			priority    INTEGER NOT NULL DEFAULT 100
+		)`,
+		`CREATE INDEX idx_import_rules_priority ON import_rules(priority, id)`,
+	},
+	// v4: recurring inflows (income) as well as outgoing bills.
+	{
+		`ALTER TABLE bills ADD COLUMN direction TEXT NOT NULL DEFAULT 'out' CHECK (direction IN ('in', 'out'))`,
+	},
+	// v5: split transactions (one transaction, several category legs).
+	{
+		`CREATE TABLE transaction_splits (
+			id             INTEGER PRIMARY KEY AUTOINCREMENT,
+			transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+			category_id    INTEGER NOT NULL REFERENCES categories(id),
+			amount         INTEGER NOT NULL CHECK (amount > 0),
+			note           TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX idx_transaction_splits_tx ON transaction_splits(transaction_id)`,
+		`CREATE INDEX idx_transaction_splits_category ON transaction_splits(category_id)`,
+	},
+	// v6: budget periods and rollover.
+	{
+		`ALTER TABLE budgets ADD COLUMN period TEXT NOT NULL DEFAULT 'monthly' CHECK (period IN ('monthly', 'quarterly', 'yearly'))`,
+		`ALTER TABLE budgets ADD COLUMN rollover INTEGER NOT NULL DEFAULT 0 CHECK (rollover IN (0, 1))`,
+	},
+	// v7: transaction tags and saved filters.
+	{
+		`CREATE TABLE tags (
+			id   INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE COLLATE NOCASE
+		)`,
+		`CREATE TABLE transaction_tags (
+			transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+			tag_id         INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+			PRIMARY KEY (transaction_id, tag_id)
+		)`,
+		`CREATE INDEX idx_transaction_tags_tag ON transaction_tags(tag_id)`,
+		`CREATE TABLE saved_filters (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			query      TEXT NOT NULL,
+			created_at TEXT NOT NULL DEFAULT (datetime('now'))
+		)`,
+	},
+	// v8: assets vs liabilities (net-worth inclusion and broader account kinds).
+	{
+		`ALTER TABLE accounts ADD COLUMN include_in_networth INTEGER NOT NULL DEFAULT 1 CHECK (include_in_networth IN (0, 1))`,
+	},
+	// v9: composite index for account/date range queries.
+	{
+		`CREATE INDEX idx_transactions_account_date ON transactions(account_id, date)`,
+	},
+	// v10: multi-currency accounts and exchange rates.
+	{
+		`ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT ''`,
+		`UPDATE accounts SET currency = COALESCE(
+			(SELECT value FROM settings WHERE key = 'display_currency' AND value <> ''),
+			(SELECT value FROM settings WHERE key = 'currency' AND value <> ''),
+			'USD')
+			WHERE currency = ''`,
+		`CREATE TABLE fx_rates (
+			base        TEXT NOT NULL,
+			quote       TEXT NOT NULL,
+			date        TEXT NOT NULL,
+			rate_micros INTEGER NOT NULL CHECK (rate_micros > 0),
+			PRIMARY KEY (base, quote, date)
+		)`,
+	},
+}
+
+// schemaVersion returns the highest applied migration, or 0 when the
+// schema_migrations table does not exist yet.
+func schemaVersion(db *sql.DB) (int, error) {
+	var tables int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&tables); err != nil {
+		return 0, err
+	}
+	if tables == 0 {
+		return 0, nil
+	}
+	var current int
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+		return 0, err
+	}
+	return current, nil
 }
 
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
 		return err
 	}
-	var current int
-	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
+	current, err := schemaVersion(db)
+	if err != nil {
 		return err
 	}
 	for i := current; i < len(migrations); i++ {

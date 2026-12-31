@@ -31,10 +31,13 @@ func reportMonth(s *store.Store, month, sym string, trendN int) error {
 	if sum.Income > 0 {
 		fmt.Printf("  Savings    %.0f%% of income\n", savingsRate(sum))
 	}
-	worth, err := s.NetWorthAt(monthEnd(month))
+	assets, liabilities, err := s.NetWorthTotalsAt(monthEnd(month))
 	if err != nil {
 		return err
 	}
+	worth := assets - liabilities
+	fmt.Printf("  Assets     %s\n", money.Format(assets, sym))
+	fmt.Printf("  Liabilities %s\n", money.Format(liabilities, sym))
 	fmt.Printf("  Net worth  %s at month end\n", money.Format(worth, sym))
 
 	expenses, err := s.CategoryBreakdown(month, "out")
@@ -116,10 +119,13 @@ func reportRange(s *store.Store, from, to, sym string) error {
 	if total.Income > 0 {
 		fmt.Printf("  Savings   %.0f%% of income\n", savingsRate(total))
 	}
-	worth, err := s.NetWorthAt(monthEnd(to))
+	assets, liabilities, err := s.NetWorthTotalsAt(monthEnd(to))
 	if err != nil {
 		return err
 	}
+	worth := assets - liabilities
+	fmt.Printf("  Assets    %s\n", money.Format(assets, sym))
+	fmt.Printf("  Liabilities %s\n", money.Format(liabilities, sym))
 	fmt.Printf("  Net worth %s at %s\n", money.Format(worth, sym), monthEnd(to))
 	if len(nets) > 1 {
 		fmt.Printf("\nNet trend: %s\n", chart.Sparkline(nets))
@@ -200,6 +206,8 @@ func cmdEdit(args []string) error {
 	in := fs.Bool("in", false, "mark as income")
 	out := fs.Bool("out", false, "mark as expense")
 	notes := fs.String("notes", "", "new notes")
+	tags := fs.String("tags", "", "new comma-separated tags (empty clears)")
+	split := fs.String("split", "", `new split legs as "Category:Amount, ..." (replaces categories)`)
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -222,6 +230,7 @@ func cmdEdit(args []string) error {
 	nt := model.NewTransaction{
 		AccountID: t.AccountID, CategoryID: t.CategoryID, Amount: t.Amount,
 		Direction: t.Direction, Description: t.Description, Date: t.Date, Notes: t.Notes,
+		Splits: t.Splits, Tags: t.Tags,
 	}
 	if set["amount"] {
 		v, err := money.Parse(*amount)
@@ -240,7 +249,19 @@ func cmdEdit(args []string) error {
 		}
 		nt.AccountID = acc.ID
 	}
+	if set["split"] && set["category"] {
+		return errors.New("edit: use either -category or -split, not both")
+	}
+	if set["split"] {
+		splits, err := s.ParseSplitSpec(*split)
+		if err != nil {
+			return err
+		}
+		nt.Splits = splits
+		nt.CategoryID = nil
+	}
 	if set["category"] {
+		nt.Splits = nil
 		if strings.TrimSpace(*category) == "" {
 			nt.CategoryID = nil
 		} else {
@@ -267,6 +288,9 @@ func cmdEdit(args []string) error {
 	if set["notes"] {
 		nt.Notes = *notes
 	}
+	if set["tags"] {
+		nt.Tags = splitCSV(*tags)
+	}
 	if err := s.UpdateTransaction(id, nt); err != nil {
 		return err
 	}
@@ -283,6 +307,8 @@ func accountEdit(args []string) error {
 	name := fs.String("name", "", "new name")
 	kind := fs.String("type", "", "new type")
 	balance := fs.String("balance", "", "new opening balance")
+	include := fs.Bool("include", true, "include in net-worth totals")
+	currency := fs.String("currency", "", "new ISO currency code")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -297,6 +323,7 @@ func accountEdit(args []string) error {
 		return err
 	}
 	newName, newKind, newOpening := acc.Name, acc.Kind, acc.OpeningBalance
+	newInclude, newCurrency := acc.IncludeInNetWorth, acc.Currency
 	if set["name"] {
 		newName = *name
 	}
@@ -310,11 +337,24 @@ func accountEdit(args []string) error {
 		}
 		newOpening = v
 	}
-	if err := s.UpdateAccount(acc.ID, newName, newKind, newOpening); err != nil {
+	if set["include"] {
+		newInclude = *include
+	}
+	if set["currency"] {
+		newCurrency = *currency
+	}
+	if err := s.UpdateAccountFull(acc.ID, newName, newKind, newOpening, newInclude, newCurrency); err != nil {
 		return err
 	}
-	fmt.Printf("Updated account #%d: %s (%s, opening %s)\n",
-		acc.ID, newName, newKind, money.Format(newOpening, s.CurrencySymbol()))
+	updated, err := s.AccountByName(newName)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Updated account #%d: %s (%s, opening %s %s)\n",
+		acc.ID, newName, newKind, money.Format(newOpening, money.Symbol(updated.Currency)), updated.Currency)
+	if !newInclude {
+		fmt.Println("  excluded from net worth")
+	}
 	return nil
 }
 
@@ -334,10 +374,15 @@ func billEdit(args []string) error {
 	account := fs.String("account", "", "new account")
 	category := fs.String("category", "", "new category (empty clears it)")
 	notes := fs.String("notes", "", "new notes")
+	in := fs.Bool("in", false, "make this recurring income")
+	out := fs.Bool("out", false, "make this a recurring bill/expense")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	set := setFlags(fs)
+	if *in && *out {
+		return errors.New("bill edit: -in and -out cannot be used together")
+	}
 	s, err := open()
 	if err != nil {
 		return err
@@ -349,7 +394,7 @@ func billEdit(args []string) error {
 	}
 	nb := model.NewBill{
 		Name: b.Name, AccountID: b.AccountID, CategoryID: b.CategoryID, Amount: b.Amount,
-		Frequency: b.Frequency, NextDue: b.NextDue, Notes: b.Notes,
+		Direction: b.Direction, Frequency: b.Frequency, NextDue: b.NextDue, Notes: b.Notes,
 	}
 	if set["name"] {
 		nb.Name = *name
@@ -395,11 +440,17 @@ func billEdit(args []string) error {
 	if set["notes"] {
 		nb.Notes = *notes
 	}
+	if *in && !*out {
+		nb.Direction = "in"
+	}
+	if *out && !*in {
+		nb.Direction = "out"
+	}
 	if err := s.UpdateBill(id, nb); err != nil {
 		return err
 	}
-	fmt.Printf("Updated bill #%d: %s %s every %s, next due %s\n",
-		id, nb.Name, money.Format(nb.Amount, s.CurrencySymbol()), nb.Frequency, nb.NextDue)
+	fmt.Printf("Updated bill #%d: %s %s (%s) every %s, next due %s\n",
+		id, nb.Name, money.Format(nb.Amount, s.CurrencySymbol()), nb.Direction, nb.Frequency, nb.NextDue)
 	return nil
 }
 
@@ -565,12 +616,18 @@ func cmdBudget(args []string) error {
 func budgetSet(args []string) error {
 	fs := newFS("budget set")
 	category := fs.String("category", "", "category name")
-	amount := fs.String("amount", "", "monthly budget")
+	amount := fs.String("amount", "", "budget amount for the period")
+	period := fs.String("period", "", "monthly, quarterly or yearly (default: keep existing, else monthly)")
+	rollover := fs.Bool("rollover", false, "carry unused money into the next period (floored at zero)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	set := setFlags(fs)
 	if *category == "" || *amount == "" {
 		return errors.New("budget set: -category and -amount are required")
+	}
+	if *period != "" && !store.ValidBudgetPeriod(*period) {
+		return fmt.Errorf("period must be one of %v", store.ValidBudgetPeriods)
 	}
 	cents, err := money.Parse(*amount)
 	if err != nil {
@@ -588,10 +645,25 @@ func budgetSet(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.SetBudget(cat.ID, cents); err != nil {
+	usePeriod, useRollover := "monthly", false
+	if existing, err := s.BudgetSetting(cat.ID); err == nil {
+		usePeriod, useRollover = existing.Period, existing.Rollover
+	}
+	if set["period"] {
+		usePeriod = *period
+	}
+	if set["rollover"] {
+		useRollover = *rollover
+	}
+	if err := s.SetBudgetWith(cat.ID, cents, usePeriod, useRollover); err != nil {
 		return err
 	}
-	fmt.Printf("Budget for %s set to %s/month\n", cat.Name, money.Format(cents, s.CurrencySymbol()))
+	unit := map[string]string{"monthly": "month", "quarterly": "quarter", "yearly": "year"}[usePeriod]
+	msg := fmt.Sprintf("Budget for %s set to %s/%s", cat.Name, money.Format(cents, s.CurrencySymbol()), unit)
+	if useRollover {
+		msg += " with rollover"
+	}
+	fmt.Println(msg)
 	return nil
 }
 
@@ -619,25 +691,26 @@ func budgetList(args []string) error {
 		fmt.Println("No budgets. Set one with: finmgmt budget set -category Groceries -amount 400")
 		return nil
 	}
-	var totalBudget, totalSpent int64
+	var totalBudget, totalCarry, totalSpent int64
 	rows := make([][]string, 0, len(budgets))
 	for _, b := range budgets {
 		totalBudget += b.Amount
+		totalCarry += b.Carry
 		totalSpent += b.Spent
 		usage := "-"
-		if b.Amount > 0 {
-			usage = fmt.Sprintf("%.0f%%", float64(b.Spent)/float64(b.Amount)*100)
+		if b.Available() > 0 {
+			usage = fmt.Sprintf("%.0f%%", float64(b.Spent)/float64(b.Available())*100)
 		}
 		rows = append(rows, []string{
-			b.Category, money.Format(b.Amount, sym), money.Format(b.Spent, sym),
-			money.Format(b.Remaining(), sym), usage,
+			b.Category, b.Period, money.Format(b.Amount, sym), money.Format(b.Carry, sym),
+			money.Format(b.Spent, sym), money.Format(b.Remaining(), sym), usage,
 		})
 	}
 	fmt.Printf("Budgets for %s\n\n", monthName(m))
-	printTable([]string{"CATEGORY", "BUDGET", "SPENT", "LEFT", "USAGE"}, rows)
-	fmt.Printf("\n  Budget %s · spent %s · left %s\n",
-		money.Format(totalBudget, sym), money.Format(totalSpent, sym),
-		money.Format(totalBudget-totalSpent, sym))
+	printTable([]string{"CATEGORY", "PERIOD", "BUDGET", "CARRY", "SPENT", "LEFT", "USAGE"}, rows)
+	fmt.Printf("\n  Budget %s · carry %s · spent %s · left %s\n",
+		money.Format(totalBudget, sym), money.Format(totalCarry, sym),
+		money.Format(totalSpent, sym), money.Format(totalBudget+totalCarry-totalSpent, sym))
 	return nil
 }
 
@@ -986,12 +1059,33 @@ func cmdForecast(args []string) error {
 	if err != nil {
 		return err
 	}
-	var bills int64
+	accounts, err := s.Accounts()
+	if err != nil {
+		return err
+	}
+	accCurrency := map[int64]string{}
+	for _, a := range accounts {
+		accCurrency[a.ID] = a.Currency
+	}
+	display := s.DisplayCurrency()
+	var inflow, outflow int64
+	var inCount, outCount int
 	for _, b := range due {
-		bills += b.Amount
+		converted, _, err := s.ConvertCents(b.Amount, accCurrency[b.AccountID], display, b.NextDue)
+		if err != nil {
+			return err
+		}
+		if b.Direction == "in" {
+			inflow += converted
+			inCount++
+		} else {
+			outflow += converted
+			outCount++
+		}
 	}
 	fmt.Printf("Balance today          %s\n", money.Format(balance, sym))
-	fmt.Printf("Bills next %d days     %s (%d bill(s))\n", *days, money.Format(bills, sym), len(due))
-	fmt.Printf("Projected balance      %s\n", money.Format(balance-bills, sym))
+	fmt.Printf("Income next %d days    %s (%d item(s))\n", *days, money.Format(inflow, sym), inCount)
+	fmt.Printf("Bills next %d days     %s (%d item(s))\n", *days, money.Format(outflow, sym), outCount)
+	fmt.Printf("Projected balance      %s\n", money.Format(balance+inflow-outflow, sym))
 	return nil
 }

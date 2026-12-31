@@ -2,7 +2,6 @@ package tui
 
 import (
 	"strings"
-	"time"
 
 	"github.com/aurghya-0/finmgmt/internal/model"
 	"github.com/aurghya-0/finmgmt/internal/money"
@@ -10,13 +9,15 @@ import (
 )
 
 type dashboardModel struct {
-	store    *store.Store
-	sym      string
-	balance  int64
-	month    model.MonthSummary
-	bills    []model.Bill
-	recent   []model.Transaction
-	accounts []model.AccountBalance
+	store       *store.Store
+	sym         string
+	balance     int64
+	assets      int64
+	liabilities int64
+	month       model.MonthSummary
+	bills       []model.Bill
+	recent      []model.Transaction
+	accounts    []model.AccountBalance
 }
 
 func newDashboard(s *store.Store) dashboardModel {
@@ -27,8 +28,9 @@ func newDashboard(s *store.Store) dashboardModel {
 
 func (m *dashboardModel) refresh() {
 	m.sym = m.store.CurrencySymbol()
-	m.balance, _ = m.store.TotalBalance()
-	now := time.Now()
+	m.assets, m.liabilities, _ = m.store.NetWorthTotals()
+	m.balance = m.assets - m.liabilities
+	now := clock()
 	m.month, _ = m.store.MonthSummary(now.Format("2006-01"))
 	m.bills, _ = m.store.UpcomingBills(now.Format("2006-01-02"), 30)
 	m.recent, _ = m.store.Transactions(store.TransactionFilter{Limit: 8})
@@ -36,8 +38,8 @@ func (m *dashboardModel) refresh() {
 }
 
 func (m *dashboardModel) view(w, h int) string {
-	today := time.Now().Format("2006-01-02")
-	warnUntil := time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+	today := clock().Format("2006-01-02")
+	warnUntil := clock().AddDate(0, 0, 7).Format("2006-01-02")
 	sym := m.sym
 
 	var b strings.Builder
@@ -47,9 +49,14 @@ func (m *dashboardModel) view(w, h int) string {
 		{"EXPENSES · " + shortMonth(m.month.Month), money.Format(m.month.Expense, sym), styleBad},
 		{"NET · " + shortMonth(m.month.Month), signedMoney(m.month.Net(), sym), netStyle(m.month.Net())},
 	}, w))
+	b.WriteString("\n")
+	b.WriteString(renderCards([]cardData{
+		{"ASSETS", money.Format(m.assets, sym), styleGood},
+		{"LIABILITIES", money.Format(m.liabilities, sym), styleBad},
+	}, w))
 	b.WriteString("\n\n")
 
-	b.WriteString(styleLabel.Render("Upcoming bills") + styleMuted.Render("  next 30 days") + "\n")
+	b.WriteString(styleLabel.Render("Upcoming recurring") + styleMuted.Render("  next 30 days") + "\n")
 	nameW := w - 10 - 12 - 4
 	if nameW < 8 {
 		nameW = 8
@@ -69,13 +76,18 @@ func (m *dashboardModel) view(w, h int) string {
 		}
 		idx, st := -1, styleMuted
 		switch {
+		case bill.Direction == "in":
+			st = styleGood
+			if bill.NextDue < today {
+				idx, st = 0, styleWarn
+			}
 		case bill.NextDue < today:
 			idx, st = 0, styleBad
 		case bill.NextDue <= warnUntil:
 			idx, st = 0, styleWarn
 		}
 		b.WriteString(tableRow([]string{
-			bill.NextDue, bill.Name, money.Format(bill.Amount, sym),
+			bill.NextDue, bill.Name, money.Signed(bill.Amount, bill.Direction, sym),
 		}, billCols, w, false, idx, st) + "\n")
 	}
 	b.WriteString("\n")
@@ -109,8 +121,12 @@ func (m *dashboardModel) view(w, h int) string {
 		if t.Direction == "in" {
 			amtStyle = styleGood
 		}
+		rowSym := sym
+		if t.Currency != "" {
+			rowSym = money.Symbol(t.Currency)
+		}
 		b.WriteString(tableRow([]string{
-			t.Date, desc, money.Signed(t.Amount, t.Direction, sym),
+			t.Date, desc, money.Signed(t.Amount, t.Direction, rowSym),
 		}, txCols, w, false, 2, amtStyle) + "\n")
 	}
 	b.WriteString("\n")
@@ -132,8 +148,12 @@ func (m *dashboardModel) view(w, h int) string {
 		if acc.Balance < 0 {
 			balStyle = styleBad
 		}
+		accSym := sym
+		if acc.Currency != "" {
+			accSym = money.Symbol(acc.Currency)
+		}
 		b.WriteString(tableRow([]string{
-			acc.Name, acc.Kind, money.Format(acc.Balance, sym),
+			acc.Name, acc.Kind, money.Format(acc.Balance, accSym),
 		}, accCols, w, false, 2, balStyle) + "\n")
 	}
 	return fitLines(b.String(), h)

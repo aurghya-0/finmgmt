@@ -21,6 +21,16 @@ tasks:
     cmds:
       - go test ./...
 
+  test:short:
+    desc: Run the fast unit suite (testing.Short)
+    cmds:
+      - go test -short ./...
+
+  bench:
+    desc: Run store benchmarks with memory stats
+    cmds:
+      - go test ./internal/store -run '^$' -bench . -benchmem
+
   race:
     desc: Run tests with the race detector
     cmds:

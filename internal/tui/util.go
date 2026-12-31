@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -10,6 +11,19 @@ import (
 
 	"github.com/aurghya-0/finmgmt/internal/money"
 )
+
+// clock returns the current time. Tests and screenshot generation override it
+// through SetClock so rendered output is deterministic.
+var clock = time.Now
+
+// SetClock replaces the clock used by the TUI. Passing nil restores time.Now.
+func SetClock(fn func() time.Time) {
+	if fn == nil {
+		clock = time.Now
+		return
+	}
+	clock = fn
+}
 
 // listChrome is the vertical space a list screen uses for its title, spacing,
 // table header, separator and scroll indicator.
@@ -261,6 +275,15 @@ func monthName(month string) string {
 	return t.Format("January 2006")
 }
 
+// monthEndDate returns the last day of a YYYY-MM month.
+func monthEndDate(month string) string {
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return month
+	}
+	return time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+}
+
 func shortMonth(month string) string {
 	t, err := time.Parse("2006-01", month)
 	if err != nil {
@@ -271,7 +294,7 @@ func shortMonth(month string) string {
 
 func shiftMonth(month string, delta int) string {
 	if month == "" {
-		month = time.Now().Format("2006-01")
+		month = clock().Format("2006-01")
 	}
 	t, err := time.Parse("2006-01", month)
 	if err != nil {
@@ -283,7 +306,7 @@ func shiftMonth(month string, delta int) string {
 func normalizeDate(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return time.Now().Format("2006-01-02"), nil
+		return clock().Format("2006-01-02"), nil
 	}
 	for _, layout := range []string{"2006-01-02", "01/02/2006", "2006/01/02", "Jan 2 2006", "Jan 2, 2006"} {
 		if t, err := time.Parse(layout, s); err == nil {
@@ -310,4 +333,117 @@ func netStyle(cents int64) lipgloss.Style {
 		return styleBad
 	}
 	return styleGood
+}
+
+// ---------- form field validators ----------
+
+// positiveAmount validates a form field holding an amount greater than zero.
+func positiveAmount(s string) error {
+	v, err := money.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return err
+	}
+	if v <= 0 {
+		return fmt.Errorf("amount must be greater than zero")
+	}
+	return nil
+}
+
+// nonNegativeAmount validates a form field holding an amount of zero or more.
+func nonNegativeAmount(s string) error {
+	v, err := money.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return err
+	}
+	if v < 0 {
+		return fmt.Errorf("amount must not be negative")
+	}
+	return nil
+}
+
+// anyAmount validates a form field holding any parseable amount (negative ok).
+func anyAmount(s string) error {
+	_, err := money.Parse(strings.TrimSpace(s))
+	return err
+}
+
+// dateField validates a required date field.
+func dateField(s string) error {
+	_, err := normalizeDate(s)
+	return err
+}
+
+// optionalDate validates a date field that may be left empty.
+func optionalDate(s string) error {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	_, err := normalizeDate(s)
+	return err
+}
+
+// ---------- fuzzy matching ----------
+
+// fuzzyMatch reports whether query is a case-insensitive subsequence of
+// candidate and returns a ranking score. Prefix and word-boundary matches
+// score highest, then consecutive and earlier matches, then shorter names.
+func fuzzyMatch(query, candidate string) (int, bool) {
+	q := []rune(strings.ToLower(strings.TrimSpace(query)))
+	c := []rune(strings.ToLower(candidate))
+	if len(q) == 0 {
+		return 1, true
+	}
+	score, qi, firstIdx, prevMatch := 0, 0, -1, -2
+	for ci, r := range c {
+		if qi >= len(q) {
+			break
+		}
+		if r != q[qi] {
+			continue
+		}
+		if firstIdx < 0 {
+			firstIdx = ci
+		}
+		score += 10
+		if ci == prevMatch+1 {
+			score += 15
+		}
+		if ci == 0 || c[ci-1] == ' ' || c[ci-1] == '-' {
+			score += 20
+		}
+		prevMatch = ci
+		qi++
+	}
+	if qi < len(q) {
+		return 0, false
+	}
+	score += 100 - firstIdx*4 - (len(c) - len(q))
+	if firstIdx == 0 {
+		score += 60
+	}
+	return score, true
+}
+
+// rankMatches returns the candidates that fuzzy-match query, best first. An
+// empty query returns the candidates unchanged.
+func rankMatches(query string, candidates []string) []string {
+	if strings.TrimSpace(query) == "" {
+		return append([]string(nil), candidates...)
+	}
+	type scored struct {
+		name  string
+		score int
+	}
+	var out []scored
+	for _, c := range candidates {
+		if s, ok := fuzzyMatch(query, c); ok {
+			out = append(out, scored{c, s})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].score > out[j].score })
+	names := make([]string, len(out))
+	for i, s := range out {
+		names[i] = s.name
+	}
+	return names
 }

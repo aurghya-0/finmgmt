@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aurghya-0/finmgmt/internal/config"
+	"github.com/aurghya-0/finmgmt/internal/db"
 )
 
 // keep is how many automatic snapshots are retained.
@@ -114,6 +115,9 @@ func Restore(src string) (string, error) {
 	}
 	if _, err := os.Stat(src); err != nil {
 		return "", fmt.Errorf("backup %q: %w", src, err)
+	}
+	if err := db.CheckFile(src); err != nil {
+		return "", fmt.Errorf("backup %q failed integrity check: %w", src, err)
 	}
 	var safety string
 	if _, err := os.Stat(dest); err == nil {

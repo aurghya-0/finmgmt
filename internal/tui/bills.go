@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -78,7 +77,7 @@ func (m *billsModel) update(msg tea.KeyMsg, h int) updateResult {
 }
 
 func (m *billsModel) postDue() updateResult {
-	today := time.Now().Format("2006-01-02")
+	today := clock().Format("2006-01-02")
 	due, err := m.store.DueBills(today)
 	if err != nil {
 		return updateResult{status: err.Error(), isErr: true}
@@ -90,14 +89,14 @@ func (m *billsModel) postDue() updateResult {
 	for _, b := range due {
 		total += b.Amount
 	}
-	title := fmt.Sprintf("Post %d due bill(s) totalling %s as expenses today?",
+	title := fmt.Sprintf("Post %d due item(s) totalling %s today?",
 		len(due), money.Format(total, m.sym))
 	return updateResult{form: newConfirm(title, func() (string, error) {
 		n, err := m.store.PostDueBills(today)
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Posted %d bill payment(s)", n), nil
+		return fmt.Sprintf("Posted %d recurring transaction(s)", n), nil
 	})}
 }
 
@@ -146,35 +145,40 @@ func (m *billsModel) view(w, h int) string {
 		rows = 1
 	}
 	var b strings.Builder
-	b.WriteString(styleTitle.Render("Recurring bills"))
+	b.WriteString(styleTitle.Render("Recurring"))
 	b.WriteString("  " + styleMuted.Render(fmt.Sprintf("· %d", len(m.bills))))
 	if len(m.bills) > 0 {
 		b.WriteString("  " + styleMuted.Render("next due "+m.bills[0].NextDue))
 	}
 	b.WriteString("\n\n")
 
-	today := time.Now().Format("2006-01-02")
+	today := clock().Format("2006-01-02")
 	cols := m.columns(w)
 	b.WriteString(tableHeader(cols, w) + "\n")
 	b.WriteString(tableSep(w) + "\n")
 	if len(m.bills) == 0 {
-		b.WriteString("\n" + styleMuted.Render("No bills. Press n to add one."))
+		b.WriteString("\n" + styleMuted.Render("No recurring items. Press n to add one."))
 		return fitLines(b.String(), h)
 	}
-	warnUntil := time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+	warnUntil := clock().AddDate(0, 0, 7).Format("2006-01-02")
 	for i := m.offset; i < len(m.bills) && i < m.offset+rows; i++ {
 		bill := m.bills[i]
 		idx, st := -1, styleMuted
 		switch {
 		case !bill.Active:
 			st = styleMuted
+		case bill.Direction == "in":
+			st = styleGood
+			if bill.NextDue < today {
+				idx, st = 0, styleWarn
+			}
 		case bill.NextDue < today:
 			idx, st = 0, styleBad
 		case bill.NextDue <= warnUntil:
 			idx, st = 0, styleWarn
 		}
 		cells := []string{
-			bill.NextDue, bill.Name, money.Format(bill.Amount, m.sym), bill.Frequency, bill.AccountName,
+			bill.NextDue, bill.Name, money.Signed(bill.Amount, bill.Direction, m.sym), bill.Frequency, bill.AccountName,
 		}
 		b.WriteString(tableRow(cells, cols, w, i == m.cursor, idx, st) + "\n")
 	}
@@ -188,8 +192,9 @@ func (m *billsModel) view(w, h int) string {
 func (m *billsModel) specs(bill *model.Bill) []fieldSpec {
 	specs := []fieldSpec{
 		{Label: "Name", Placeholder: "Rent"},
-		{Label: "Amount", Placeholder: "1200"},
-		{Label: "Next due", Value: time.Now().Format("2006-01-02")},
+		{Label: "Amount", Placeholder: "1200", Validate: positiveAmount},
+		{Label: "Direction", Options: []string{"out", "in"}},
+		{Label: "Next due", Value: clock().Format("2006-01-02"), Validate: dateField},
 		{Label: "Frequency", Options: store.ValidFrequencies},
 		{Label: "Account", Options: m.store.AccountNames()},
 		{Label: "Category", Options: append([]string{optionNone}, m.store.CategoryNames()...)},
@@ -198,13 +203,15 @@ func (m *billsModel) specs(bill *model.Bill) []fieldSpec {
 	if bill != nil {
 		specs[0].Value = bill.Name
 		specs[1].Value = amountString(bill.Amount)
-		specs[2].Value = bill.NextDue
-		specs[3].Value = bill.Frequency
-		specs[4].Value = bill.AccountName
-		specs[5].Value = bill.CategoryName
-		specs[6].Value = bill.Notes
+		specs[2].Value = bill.Direction
+		specs[3].Value = bill.NextDue
+		specs[4].Value = bill.Frequency
+		specs[5].Value = bill.AccountName
+		specs[6].Value = bill.CategoryName
+		specs[7].Value = bill.Notes
 	} else {
-		specs[4].Value = m.store.DefaultAccountName()
+		specs[2].Value = "out"
+		specs[5].Value = m.store.DefaultAccountName()
 	}
 	return specs
 }
@@ -222,20 +229,24 @@ func (m *billsModel) parseBill(v []string) (model.NewBill, error) {
 	if amount <= 0 {
 		return nb, fmt.Errorf("amount must be greater than zero")
 	}
-	due, err := normalizeDate(v[2])
+	direction := strings.ToLower(strings.TrimSpace(v[2]))
+	if direction != "in" && direction != "out" {
+		return nb, fmt.Errorf(`direction must be "in" or "out"`)
+	}
+	due, err := normalizeDate(v[3])
 	if err != nil {
 		return nb, err
 	}
-	freq := strings.ToLower(strings.TrimSpace(v[3]))
+	freq := strings.ToLower(strings.TrimSpace(v[4]))
 	if !store.ValidFrequency(freq) {
 		return nb, fmt.Errorf("frequency must be one of %v", store.ValidFrequencies)
 	}
-	acc, err := m.store.AccountByName(strings.TrimSpace(v[4]))
+	acc, err := m.store.AccountByName(strings.TrimSpace(v[5]))
 	if err != nil {
-		return nb, fmt.Errorf("unknown account %q", v[4])
+		return nb, fmt.Errorf("unknown account %q", v[5])
 	}
 	var catID *int64
-	if cat := strings.TrimSpace(v[5]); cat != "" {
+	if cat := strings.TrimSpace(v[6]); cat != "" {
 		c, err := m.store.CategoryByName(cat)
 		if err != nil {
 			return nb, fmt.Errorf("unknown category %q", cat)
@@ -244,12 +255,12 @@ func (m *billsModel) parseBill(v []string) (model.NewBill, error) {
 	}
 	return model.NewBill{
 		Name: name, AccountID: acc.ID, CategoryID: catID, Amount: amount,
-		Frequency: freq, NextDue: due, Notes: strings.TrimSpace(v[6]),
+		Direction: direction, Frequency: freq, NextDue: due, Notes: strings.TrimSpace(v[7]),
 	}, nil
 }
 
 func (m *billsModel) newForm() *formModel {
-	return newForm("New recurring bill", m.specs(nil), func(v []string) (string, error) {
+	return newForm("New recurring item", m.specs(nil), func(v []string) (string, error) {
 		nb, err := m.parseBill(v)
 		if err != nil {
 			return "", err
@@ -263,7 +274,12 @@ func (m *billsModel) newForm() *formModel {
 
 func (m *billsModel) editForm() *formModel {
 	bill := m.bills[m.cursor]
-	return newForm(fmt.Sprintf("Edit bill · %s", bill.Name), m.specs(&bill), func(v []string) (string, error) {
+	old := model.NewBill{
+		Name: bill.Name, AccountID: bill.AccountID, CategoryID: bill.CategoryID,
+		Amount: bill.Amount, Direction: bill.Direction, Frequency: bill.Frequency,
+		NextDue: bill.NextDue, Notes: bill.Notes,
+	}
+	f := newForm(fmt.Sprintf("Edit bill · %s", bill.Name), m.specs(&bill), func(v []string) (string, error) {
 		nb, err := m.parseBill(v)
 		if err != nil {
 			return "", err
@@ -273,16 +289,28 @@ func (m *billsModel) editForm() *formModel {
 		}
 		return "Bill updated", nil
 	})
+	f.undo = func() (string, error) {
+		if err := m.store.UpdateBill(bill.ID, old); err != nil {
+			return "", err
+		}
+		return "Bill restored", nil
+	}
+	return f
 }
 
 func (m *billsModel) payForm() *formModel {
 	bill := m.bills[m.cursor]
-	today := time.Now().Format("2006-01-02")
+	today := clock().Format("2006-01-02")
 	title := fmt.Sprintf("Pay %s · %s on %s?", bill.Name, money.Format(bill.Amount, m.sym), today)
+	done := "Bill paid and expense recorded"
+	if bill.Direction == "in" {
+		title = fmt.Sprintf("Record income %s · %s on %s?", bill.Name, money.Format(bill.Amount, m.sym), today)
+		done = "Recurring income recorded"
+	}
 	return newConfirm(title, func() (string, error) {
 		if _, err := m.store.PayBill(bill.ID, today); err != nil {
 			return "", err
 		}
-		return "Bill paid and expense recorded", nil
+		return done, nil
 	})
 }

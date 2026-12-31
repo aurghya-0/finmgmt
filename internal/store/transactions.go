@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aurghya-0/finmgmt/internal/model"
@@ -19,13 +20,14 @@ type TransactionFilter struct {
 	StartDate  string // YYYY-MM-DD, inclusive
 	EndDate    string // YYYY-MM-DD, inclusive
 	Limit      int
-	Sort       string // "date" (default), "amount", "account", "category"
+	Sort       string   // "date" (default), "amount", "account", "category"
+	Tags       []string // every tag must be present (AND semantics)
 }
 
 const transactionColumns = `
 	t.id, t.account_id, a.name, t.category_id, COALESCE(c.name, ''),
 	COALESCE(t.bill_id, 0), COALESCE(t.transfer_group, ''), t.amount, t.direction,
-	t.description, t.date, t.notes
+	t.description, t.date, t.notes, COALESCE(a.currency, '')
 	FROM transactions t
 	JOIN accounts a ON a.id = t.account_id
 	LEFT JOIN categories c ON c.id = t.category_id`
@@ -35,7 +37,7 @@ func scanTransaction(scan func(...any) error) (model.Transaction, error) {
 	var catID sql.NullInt64
 	var billID int64
 	err := scan(&t.ID, &t.AccountID, &t.AccountName, &catID, &t.CategoryName,
-		&billID, &t.TransferGroup, &t.Amount, &t.Direction, &t.Description, &t.Date, &t.Notes)
+		&billID, &t.TransferGroup, &t.Amount, &t.Direction, &t.Description, &t.Date, &t.Notes, &t.Currency)
 	if err != nil {
 		return t, err
 	}
@@ -58,30 +60,12 @@ func (s *Store) accountNameByID(id int64) (string, error) {
 	return name, err
 }
 
-// AddTransaction records a transaction and returns its ID.
-func (s *Store) AddTransaction(t model.NewTransaction) (int64, error) {
-	if t.Amount <= 0 {
-		return 0, errInvalid("amount must be greater than zero")
-	}
-	if t.Direction != "in" && t.Direction != "out" {
-		return 0, errInvalid(`direction must be "in" or "out"`)
-	}
-	if _, err := time.Parse("2006-01-02", t.Date); err != nil {
-		return 0, errInvalid("a valid date is required")
-	}
-	res, err := s.DB.Exec(`INSERT INTO transactions
-			(account_id, category_id, bill_id, amount, direction, description, date, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.AccountID, t.CategoryID, t.BillID, t.Amount, t.Direction, t.Description, t.Date, t.Notes)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+// execer is satisfied by both *sql.DB and *sql.Tx.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
 }
 
-// UpdateTransaction replaces the editable fields of a transaction. Transfer
-// entries cannot be edited this way.
-func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
+func validateNewTransaction(t model.NewTransaction) error {
 	if t.Amount <= 0 {
 		return errInvalid("amount must be greater than zero")
 	}
@@ -91,22 +75,107 @@ func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
 	if _, err := time.Parse("2006-01-02", t.Date); err != nil {
 		return errInvalid("a valid date is required")
 	}
-	var group string
-	err := s.DB.QueryRow(`SELECT COALESCE(transfer_group, '') FROM transactions WHERE id = ?`, id).Scan(&group)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+	return validateSplits(t)
+}
+
+func insertTransaction(db execQueryer, t model.NewTransaction) (int64, error) {
+	var catID *int64 = t.CategoryID
+	if len(t.Splits) > 0 {
+		catID = nil
 	}
+	res, err := db.Exec(`INSERT INTO transactions
+			(account_id, category_id, bill_id, amount, direction, description, date, notes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.AccountID, catID, t.BillID, t.Amount, t.Direction, t.Description, t.Date, t.Notes)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := insertSplits(db, id, t.Splits); err != nil {
+		return 0, err
+	}
+	if err := replaceTransactionTags(db, id, t.Tags); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// WithTx runs fn inside a database transaction. The transaction is rolled back
+// when fn returns an error. While the tx is open, use only tx-scoped helpers
+// (such as AddTransactionTx); the connection pool has a single connection.
+func (s *Store) WithTx(fn func(tx *sql.Tx) error) error {
+	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
-	if group != "" {
-		return errInvalid("this is one side of a transfer; delete the transfer instead")
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
-	_, err = s.DB.Exec(`UPDATE transactions
-		SET account_id = ?, category_id = ?, amount = ?, direction = ?, description = ?, date = ?, notes = ?
-		WHERE id = ?`,
-		t.AccountID, t.CategoryID, t.Amount, t.Direction, t.Description, t.Date, t.Notes, id)
-	return err
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return nil
+}
+
+// AddTransaction records a transaction and returns its ID.
+func (s *Store) AddTransaction(t model.NewTransaction) (int64, error) {
+	if err := validateNewTransaction(t); err != nil {
+		return 0, err
+	}
+	return insertTransaction(s.DB, t)
+}
+
+// AddTransactionTx is AddTransaction inside a caller-supplied transaction.
+func (s *Store) AddTransactionTx(tx *sql.Tx, t model.NewTransaction) (int64, error) {
+	if err := validateNewTransaction(t); err != nil {
+		return 0, err
+	}
+	return insertTransaction(tx, t)
+}
+
+// UpdateTransaction replaces the editable fields of a transaction. Transfer
+// entries cannot be edited this way.
+// UpdateTransaction replaces the editable fields of a transaction, including
+// its split legs (an edit replaces any existing splits with t.Splits).
+func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
+	if err := validateNewTransaction(t); err != nil {
+		return err
+	}
+	return s.WithTx(func(tx *sql.Tx) error {
+		var group string
+		err := tx.QueryRow(`SELECT COALESCE(transfer_group, '') FROM transactions WHERE id = ?`, id).Scan(&group)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if group != "" {
+			return errInvalid("this is one side of a transfer; delete the transfer instead")
+		}
+		var catID *int64 = t.CategoryID
+		if len(t.Splits) > 0 {
+			catID = nil
+		}
+		if _, err := tx.Exec(`UPDATE transactions
+			SET account_id = ?, category_id = ?, amount = ?, direction = ?, description = ?, date = ?, notes = ?
+			WHERE id = ?`,
+			t.AccountID, catID, t.Amount, t.Direction, t.Description, t.Date, t.Notes, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM transaction_splits WHERE transaction_id = ?`, id); err != nil {
+			return err
+		}
+		if err := insertSplits(tx, id, t.Splits); err != nil {
+			return err
+		}
+		return replaceTransactionTags(tx, id, t.Tags)
+	})
 }
 
 // AddTransfer moves money between two accounts by writing a linked outgoing
@@ -171,17 +240,24 @@ func (s *Store) Transactions(f TransactionFilter) ([]model.Transaction, error) {
 		args = append(args, f.AccountID)
 	}
 	if f.CategoryID != 0 {
-		q += ` AND t.category_id = ?`
-		args = append(args, f.CategoryID)
+		q += ` AND (t.category_id = ? OR EXISTS (
+			SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ?))`
+		args = append(args, f.CategoryID, f.CategoryID)
 	}
 	if f.Direction != "" {
 		q += ` AND t.direction = ?`
 		args = append(args, f.Direction)
 	}
-	if f.Search != "" {
+	searchText, searchTags := splitTagSearch(f.Search)
+	if searchText != "" {
 		q += ` AND (t.description LIKE ? OR t.notes LIKE ? OR a.name LIKE ? OR COALESCE(c.name, '') LIKE ?)`
-		like := "%" + f.Search + "%"
+		like := "%" + searchText + "%"
 		args = append(args, like, like, like, like)
+	}
+	for _, tag := range normalizeTagNames(append(append([]string{}, f.Tags...), searchTags...)) {
+		q += ` AND EXISTS (SELECT 1 FROM transaction_tags tt JOIN tags tg ON tg.id = tt.tag_id
+			WHERE tt.transaction_id = t.id AND tg.name = ? COLLATE NOCASE)`
+		args = append(args, tag)
 	}
 	if f.StartDate != "" {
 		q += ` AND t.date >= ?`
@@ -218,10 +294,19 @@ func (s *Store) Transactions(f TransactionFilter) ([]model.Transaction, error) {
 		}
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachSplits(out); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-// TransactionByID fetches one transaction.
+// TransactionByID fetches one transaction, including its split legs.
 func (s *Store) TransactionByID(id int64) (*model.Transaction, error) {
 	row := s.DB.QueryRow(`SELECT`+transactionColumns+` WHERE t.id = ?`, id)
 	t, err := scanTransaction(row.Scan)
@@ -231,14 +316,52 @@ func (s *Store) TransactionByID(id int64) (*model.Transaction, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &t, nil
+	one := []model.Transaction{t}
+	if err := s.attachSplits(one); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
+}
+
+// splitTagSearch extracts `tag:name` tokens from a search string. The remaining
+// words become the text search.
+func splitTagSearch(search string) (text string, tags []string) {
+	words := make([]string, 0, 4)
+	for _, tok := range strings.Fields(search) {
+		if len(tok) > 4 && strings.EqualFold(tok[:4], "tag:") {
+			if name := strings.TrimSpace(tok[4:]); name != "" {
+				tags = append(tags, name)
+				continue
+			}
+		}
+		words = append(words, tok)
+	}
+	return strings.Join(words, " "), tags
+}
+
+// queryRower is satisfied by both *sql.DB and *sql.Tx.
+type queryRower interface {
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // TransactionExists reports whether an identical transaction (used for CSV
 // import duplicate detection).
 func (s *Store) TransactionExists(accountID int64, date string, amount int64, direction, description string) (bool, error) {
+	return transactionExists(s.DB, accountID, date, amount, direction, description)
+}
+
+// TransactionExistsTx is TransactionExists inside a caller-supplied
+// transaction, so it also sees rows inserted earlier in the same tx.
+func (s *Store) TransactionExistsTx(tx *sql.Tx, accountID int64, date string, amount int64, direction, description string) (bool, error) {
+	return transactionExists(tx, accountID, date, amount, direction, description)
+}
+
+func transactionExists(db queryRower, accountID int64, date string, amount int64, direction, description string) (bool, error) {
 	var n int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM transactions
+	err := db.QueryRow(`SELECT COUNT(*) FROM transactions
 		WHERE account_id = ? AND date = ? AND amount = ? AND direction = ? AND description = ?`,
 		accountID, date, amount, direction, description).Scan(&n)
 	return n > 0, err

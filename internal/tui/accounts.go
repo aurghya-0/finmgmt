@@ -66,24 +66,24 @@ func (m *accountsModel) view(w, h int) string {
 	if rows < 1 {
 		rows = 1
 	}
+	assets, liabilities, _ := m.store.NetWorthTotals()
 	var b strings.Builder
-	var total int64
-	for _, a := range m.accounts {
-		total += a.Balance
-	}
 	b.WriteString(styleTitle.Render("Accounts"))
 	b.WriteString("  " + styleMuted.Render(fmt.Sprintf("· %d", len(m.accounts))))
-	b.WriteString("  " + styleMuted.Render("total "+money.Format(total, m.sym)))
+	b.WriteString("  " + styleMuted.Render(fmt.Sprintf("assets %s · liabilities %s · net %s",
+		money.Format(assets, m.sym), money.Format(liabilities, m.sym),
+		money.Format(assets-liabilities, m.sym))))
 	b.WriteString("\n\n")
 
-	const kindW, balW = 12, 14
-	nameW := w - kindW - balW - 4
+	const kindW, curW, balW = 16, 4, 14
+	nameW := w - kindW - curW - balW - 6
 	if nameW < 8 {
 		nameW = 8
 	}
 	cols := []tableCol{
 		{Title: "NAME", Width: nameW},
 		{Title: "TYPE", Width: kindW},
+		{Title: "CUR", Width: curW},
 		{Title: "BALANCE", Width: balW, Right: true},
 	}
 	b.WriteString(tableHeader(cols, w) + "\n")
@@ -95,12 +95,24 @@ func (m *accountsModel) view(w, h int) string {
 	for i := m.offset; i < len(m.accounts) && i < m.offset+rows; i++ {
 		a := m.accounts[i]
 		balStyle := styleGood
-		if a.Balance < 0 {
+		if a.IsLiability() {
+			if a.Balance > 0 {
+				balStyle = styleBad
+			}
+		} else if a.Balance < 0 {
 			balStyle = styleBad
 		}
+		kind := a.Kind
+		if !a.IncludeInNetWorth {
+			kind += " (excl)"
+		}
+		sym := m.sym
+		if a.Currency != "" {
+			sym = money.Symbol(a.Currency)
+		}
 		b.WriteString(tableRow([]string{
-			a.Name, a.Kind, money.Format(a.Balance, m.sym),
-		}, cols, w, i == m.cursor, 2, balStyle) + "\n")
+			a.Name, kind, a.Currency, money.Format(a.Balance, sym),
+		}, cols, w, i == m.cursor, 3, balStyle) + "\n")
 	}
 	if len(m.accounts) > rows {
 		b.WriteString(styleMuted.Render(fmt.Sprintf("%d–%d of %d",
@@ -112,15 +124,25 @@ func (m *accountsModel) view(w, h int) string {
 func (m *accountsModel) specs(a *model.AccountBalance) []fieldSpec {
 	specs := []fieldSpec{
 		{Label: "Name", Placeholder: "Checking"},
-		{Label: "Type", Options: []string{"checking", "savings", "cash", "credit"}},
-		{Label: "Opening balance", Value: "0"},
+		{Label: "Type", Options: store.ValidAccountKinds},
+		{Label: "Opening balance", Value: "0", Validate: anyAmount},
+		{Label: "Include in net worth", Options: []string{"yes", "no"}, Value: "yes"},
+		{Label: "Currency", Options: money.Codes(), Value: m.store.DisplayCurrency()},
 	}
 	if a != nil {
 		specs[0].Value = a.Name
 		specs[1].Value = a.Kind
 		specs[2].Value = amountString(a.OpeningBalance)
+		if !a.IncludeInNetWorth {
+			specs[3].Value = "no"
+		}
+		specs[4].Value = a.Currency
 	}
 	return specs
+}
+
+func includeFromValue(s string) bool {
+	return !strings.EqualFold(strings.TrimSpace(s), "no")
 }
 
 func (m *accountsModel) newForm() *formModel {
@@ -133,7 +155,7 @@ func (m *accountsModel) newForm() *formModel {
 		if err != nil {
 			return "", err
 		}
-		if _, err := m.store.AddAccount(name, v[1], opening); err != nil {
+		if _, err := m.store.AddAccountFull(name, v[1], opening, includeFromValue(v[3]), v[4]); err != nil {
 			return "", err
 		}
 		return "Account added", nil
@@ -142,7 +164,7 @@ func (m *accountsModel) newForm() *formModel {
 
 func (m *accountsModel) editForm() *formModel {
 	a := m.accounts[m.cursor]
-	return newForm(fmt.Sprintf("Edit account %q", a.Name), m.specs(&a), func(v []string) (string, error) {
+	f := newForm(fmt.Sprintf("Edit account %q", a.Name), m.specs(&a), func(v []string) (string, error) {
 		name := strings.TrimSpace(v[0])
 		if name == "" {
 			return "", fmt.Errorf("name is required")
@@ -151,11 +173,18 @@ func (m *accountsModel) editForm() *formModel {
 		if err != nil {
 			return "", err
 		}
-		if err := m.store.UpdateAccount(a.ID, name, v[1], opening); err != nil {
+		if err := m.store.UpdateAccountFull(a.ID, name, v[1], opening, includeFromValue(v[3]), v[4]); err != nil {
 			return "", err
 		}
 		return "Account updated", nil
 	})
+	f.undo = func() (string, error) {
+		if err := m.store.UpdateAccountFull(a.ID, a.Name, a.Kind, a.OpeningBalance, a.IncludeInNetWorth, a.Currency); err != nil {
+			return "", err
+		}
+		return "Account restored", nil
+	}
+	return f
 }
 
 func (m *accountsModel) deleteForm() *formModel {
@@ -169,7 +198,7 @@ func (m *accountsModel) deleteForm() *formModel {
 		return "Account deleted", nil
 	})
 	f.undo = func() (string, error) {
-		if _, err := m.store.AddAccount(a.Name, a.Kind, a.OpeningBalance); err != nil {
+		if _, err := m.store.AddAccountFull(a.Name, a.Kind, a.OpeningBalance, a.IncludeInNetWorth, a.Currency); err != nil {
 			return "", err
 		}
 		return "Account restored", nil

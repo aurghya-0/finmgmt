@@ -60,7 +60,7 @@ func NextDue(due, frequency string) (string, error) {
 
 const billColumns = `
 	b.id, b.name, b.account_id, a.name, b.category_id, COALESCE(c.name, ''),
-	b.amount, b.frequency, b.next_due, b.active, b.notes
+	b.amount, b.direction, b.frequency, b.next_due, b.active, b.notes
 	FROM bills b
 	JOIN accounts a ON a.id = b.account_id
 	LEFT JOIN categories c ON c.id = b.category_id`
@@ -70,7 +70,7 @@ func scanBill(scan func(...any) error) (model.Bill, error) {
 	var catID *int64
 	var active int
 	err := scan(&b.ID, &b.Name, &b.AccountID, &b.AccountName, &catID, &b.CategoryName,
-		&b.Amount, &b.Frequency, &b.NextDue, &active, &b.Notes)
+		&b.Amount, &b.Direction, &b.Frequency, &b.NextDue, &active, &b.Notes)
 	if err != nil {
 		return b, err
 	}
@@ -79,29 +79,44 @@ func scanBill(scan func(...any) error) (model.Bill, error) {
 	return b, nil
 }
 
-// AddBill creates a recurring bill and returns its ID.
-func (s *Store) AddBill(b model.NewBill) (int64, error) {
+func normalizeBill(b model.NewBill) (model.NewBill, error) {
 	if b.Name == "" {
-		return 0, errInvalid("bill name is required")
+		return b, errInvalid("bill name is required")
 	}
 	if b.Amount <= 0 {
-		return 0, errInvalid("amount must be greater than zero")
+		return b, errInvalid("amount must be greater than zero")
 	}
 	if b.Frequency == "" {
 		b.Frequency = "monthly"
 	}
 	if !ValidFrequency(b.Frequency) {
-		return 0, fmt.Errorf("frequency must be one of %v", ValidFrequencies)
+		return b, fmt.Errorf("frequency must be one of %v", ValidFrequencies)
 	}
 	if _, err := time.Parse("2006-01-02", b.NextDue); err != nil {
-		return 0, fmt.Errorf("invalid due date %q (use YYYY-MM-DD)", b.NextDue)
+		return b, fmt.Errorf("invalid due date %q (use YYYY-MM-DD)", b.NextDue)
+	}
+	if b.Direction == "" {
+		b.Direction = "out"
+	}
+	if b.Direction != "in" && b.Direction != "out" {
+		return b, errInvalid(`direction must be "in" or "out"`)
 	}
 	if b.AccountID == 0 {
-		return 0, errInvalid("an account is required")
+		return b, errInvalid("an account is required")
 	}
-	res, err := s.DB.Exec(`INSERT INTO bills(name, account_id, category_id, amount, frequency, next_due, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		b.Name, b.AccountID, b.CategoryID, b.Amount, b.Frequency, b.NextDue, b.Notes)
+	return b, nil
+}
+
+// AddBill creates a recurring bill (or recurring income when Direction is
+// "in") and returns its ID.
+func (s *Store) AddBill(b model.NewBill) (int64, error) {
+	b, err := normalizeBill(b)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.DB.Exec(`INSERT INTO bills(name, account_id, category_id, amount, direction, frequency, next_due, notes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.Name, b.AccountID, b.CategoryID, b.Amount, b.Direction, b.Frequency, b.NextDue, b.Notes)
 	if err != nil {
 		return 0, err
 	}
@@ -169,9 +184,10 @@ func (s *Store) UpcomingBills(fromDate string, days int) ([]model.Bill, error) {
 	return out, rows.Err()
 }
 
-// PayBill records a payment for a bill on paidOn: it creates an expense
-// transaction, stores the payment and advances the bill's next due date past
-// paidOn. It returns the new transaction ID.
+// PayBill records a payment for a bill on paidOn: it creates a transaction in
+// the bill's direction (expense for bills, income for recurring income),
+// stores the payment and advances the bill's next due date past paidOn. It
+// returns the new transaction ID.
 func (s *Store) PayBill(id int64, paidOn string) (int64, error) {
 	if _, err := time.Parse("2006-01-02", paidOn); err != nil {
 		return 0, fmt.Errorf("invalid payment date %q", paidOn)
@@ -193,8 +209,8 @@ func (s *Store) PayBill(id int64, paidOn string) (int64, error) {
 
 	res, err := tx.Exec(`INSERT INTO transactions
 			(account_id, category_id, bill_id, amount, direction, description, date)
-		VALUES (?, ?, ?, ?, 'out', ?, ?)`,
-		b.AccountID, b.CategoryID, b.ID, b.Amount, b.Name, paidOn)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		b.AccountID, b.CategoryID, b.ID, b.Amount, b.Direction, b.Name, paidOn)
 	if err != nil {
 		return 0, err
 	}
@@ -219,21 +235,13 @@ func (s *Store) PayBill(id int64, paidOn string) (int64, error) {
 
 // UpdateBill replaces a bill's editable fields.
 func (s *Store) UpdateBill(id int64, b model.NewBill) error {
-	if b.Name == "" {
-		return errInvalid("bill name is required")
+	b, err := normalizeBill(b)
+	if err != nil {
+		return err
 	}
-	if b.Amount <= 0 {
-		return errInvalid("amount must be greater than zero")
-	}
-	if !ValidFrequency(b.Frequency) {
-		return fmt.Errorf("frequency must be one of %v", ValidFrequencies)
-	}
-	if _, err := time.Parse("2006-01-02", b.NextDue); err != nil {
-		return fmt.Errorf("invalid due date %q (use YYYY-MM-DD)", b.NextDue)
-	}
-	_, err := s.DB.Exec(`UPDATE bills SET name = ?, account_id = ?, category_id = ?, amount = ?,
-		frequency = ?, next_due = ?, notes = ? WHERE id = ?`,
-		b.Name, b.AccountID, b.CategoryID, b.Amount, b.Frequency, b.NextDue, b.Notes, id)
+	_, err = s.DB.Exec(`UPDATE bills SET name = ?, account_id = ?, category_id = ?, amount = ?,
+		direction = ?, frequency = ?, next_due = ?, notes = ? WHERE id = ?`,
+		b.Name, b.AccountID, b.CategoryID, b.Amount, b.Direction, b.Frequency, b.NextDue, b.Notes, id)
 	return err
 }
 

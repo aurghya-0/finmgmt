@@ -1,9 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -98,5 +100,516 @@ func TestOpenDirectoryPath(t *testing.T) {
 	if d, err := Open(t.TempDir()); err == nil {
 		d.Close()
 		t.Fatal("Open on a directory succeeded, want error")
+	}
+}
+
+func TestPragmasApplyOnReconnect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+
+	d, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	var fk, busy int
+	if err := d.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if fk != 1 {
+		t.Errorf("foreign_keys after reconnect = %d, want 1", fk)
+	}
+	if err := d.QueryRow(`PRAGMA busy_timeout`).Scan(&busy); err != nil {
+		t.Fatal(err)
+	}
+	if busy != 5000 {
+		t.Errorf("busy_timeout after reconnect = %d, want 5000", busy)
+	}
+}
+
+func TestPreMigrateBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	// Build a database pinned at schema v1 with some data in it.
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range migrations[0] {
+		if _, err := raw.Exec(stmt); err != nil {
+			raw.Close()
+			t.Fatalf("v1 schema: %v", err)
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name) VALUES ('Legacy')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with pending migration: %v", err)
+	}
+	defer d.Close()
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatalf("read backups dir: %v", err)
+	}
+	var snapshots []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".db") {
+			snapshots = append(snapshots, e.Name())
+		}
+	}
+	if len(snapshots) != 1 {
+		t.Fatalf("pre-migrate snapshots = %v, want exactly 1", snapshots)
+	}
+	if !strings.HasPrefix(snapshots[0], "pre-migrate-v1-") {
+		t.Errorf("snapshot name = %q, want pre-migrate-v1-*", snapshots[0])
+	}
+
+	// The snapshot must hold the old data and pass an integrity check.
+	snap := filepath.Join(dir, "backups", snapshots[0])
+	if err := CheckFile(snap); err != nil {
+		t.Errorf("snapshot integrity check: %v", err)
+	}
+	snapDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(snap)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapDB.Close()
+	var name string
+	if err := snapDB.QueryRow(`SELECT name FROM accounts`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Legacy" {
+		t.Errorf("snapshot account = %q, want Legacy", name)
+	}
+}
+
+func TestNoBackupWhenUpToDate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if _, err := os.Stat(filepath.Join(dir, "backups")); !os.IsNotExist(err) {
+		t.Errorf("backups dir should not be created when no migrations are pending (err=%v)", err)
+	}
+}
+
+func TestCheckFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ok.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if err := CheckFile(path); err != nil {
+		t.Errorf("CheckFile(healthy) = %v, want nil", err)
+	}
+
+	bad := filepath.Join(dir, "bad.db")
+	if err := os.WriteFile(bad, []byte("this is not a sqlite database at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckFile(bad); err == nil {
+		t.Error("CheckFile(corrupt) = nil, want error")
+	}
+	if err := CheckFile(filepath.Join(dir, "missing.db")); err == nil {
+		t.Error("CheckFile(missing) = nil, want error")
+	}
+}
+
+func TestMigrationV3AndV4(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	// Pin a database at v2 with a bill row, then let Open apply v3 and v4.
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:2] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v2 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1), (2)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(id, name) VALUES (1, 'Legacy')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO bills(name, account_id, amount, next_due) VALUES ('Rent', 1, 1000, '2027-01-01')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v2 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var direction string
+	if err := d.QueryRow(`SELECT direction FROM bills WHERE name = 'Rent'`).Scan(&direction); err != nil {
+		t.Fatal(err)
+	}
+	if direction != "out" {
+		t.Errorf("legacy bill direction = %q, want out", direction)
+	}
+	if _, err := d.Exec(`INSERT INTO bills(name, account_id, amount, next_due, direction) VALUES ('Bad', 1, 1, '2027-01-01', 'sideways')`); err == nil {
+		t.Error("bills.direction CHECK constraint not enforced")
+	}
+	var tables int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'import_rules'`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 1 {
+		t.Error("import_rules table missing after migration")
+	}
+}
+
+func TestMigrationV5Splits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	// Build a database pinned at v4, then let Open apply v5.
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:4] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v4 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v4 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	if _, err := d.Exec(`INSERT INTO accounts(id, name) VALUES (1, 'Cash')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO categories(id, name) VALUES (1, 'Groceries')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Exec(`INSERT INTO transactions(account_id, amount, direction, date) VALUES (1, 100, 'out', '2027-01-01')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txID, _ := res.LastInsertId()
+	if _, err := d.Exec(`INSERT INTO transaction_splits(transaction_id, category_id, amount) VALUES (?, 1, 100)`, txID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO transaction_splits(transaction_id, category_id, amount) VALUES (?, 1, 0)`, txID); err == nil {
+		t.Error("transaction_splits amount CHECK not enforced")
+	}
+	if _, err := d.Exec(`DELETE FROM transactions WHERE id = ?`, txID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM transaction_splits WHERE transaction_id = ?`, txID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("split legs after transaction delete = %d, want 0 (ON DELETE CASCADE)", n)
+	}
+}
+
+func TestMigrationV6AndV7(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	// Build a database pinned at v5, then let Open apply v6 and v7.
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:5] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v5 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(id, name) VALUES (1, 'Cash')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO categories(id, name) VALUES (1, 'Groceries')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO budgets(category_id, amount) VALUES (1, 40000)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v5 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var period string
+	var rollover int
+	if err := d.QueryRow(`SELECT period, rollover FROM budgets WHERE category_id = 1`).Scan(&period, &rollover); err != nil {
+		t.Fatal(err)
+	}
+	if period != "monthly" || rollover != 0 {
+		t.Errorf("legacy budget period=%q rollover=%d, want monthly/0", period, rollover)
+	}
+	if _, err := d.Exec(`UPDATE budgets SET period = 'weekly' WHERE category_id = 1`); err == nil {
+		t.Error("budgets.period CHECK constraint not enforced")
+	}
+	for _, table := range []string{"tags", "transaction_tags", "saved_filters"} {
+		var n int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Errorf("table %q missing after migration", table)
+		}
+	}
+
+	if _, err := d.Exec(`INSERT INTO tags(id, name) VALUES (1, 'work')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO tags(id, name) VALUES (2, 'WORK')`); err == nil {
+		t.Error("tags.name should be unique case-insensitively")
+	}
+	res, err := d.Exec(`INSERT INTO transactions(account_id, amount, direction, date) VALUES (1, 100, 'out', '2027-01-01')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txID, _ := res.LastInsertId()
+	if _, err := d.Exec(`INSERT INTO transaction_tags(transaction_id, tag_id) VALUES (?, 1)`, txID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM transactions WHERE id = ?`, txID); err != nil {
+		t.Fatal(err)
+	}
+	var links int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM transaction_tags`).Scan(&links); err != nil {
+		t.Fatal(err)
+	}
+	if links != 0 {
+		t.Errorf("transaction_tags after delete = %d, want 0 (cascade)", links)
+	}
+}
+
+func TestMigrationV8AndV9(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:7] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v7 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name, kind) VALUES ('Legacy', 'savings')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v7 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var inc int
+	if err := d.QueryRow(`SELECT include_in_networth FROM accounts WHERE name = 'Legacy'`).Scan(&inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc != 1 {
+		t.Errorf("legacy include_in_networth = %d, want 1", inc)
+	}
+	if _, err := d.Exec(`UPDATE accounts SET include_in_networth = 2 WHERE name = 'Legacy'`); err == nil {
+		t.Error("include_in_networth CHECK constraint not enforced")
+	}
+	var idx int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_transactions_account_date'`).Scan(&idx); err != nil {
+		t.Fatal(err)
+	}
+	if idx != 1 {
+		t.Error("idx_transactions_account_date missing after migration")
+	}
+}
+
+func TestMigrationV10MultiCurrency(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:9] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v9 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO settings(key, value) VALUES ('currency', 'EUR')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name, kind) VALUES ('Legacy', 'checking')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v9 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var currency string
+	if err := d.QueryRow(`SELECT currency FROM accounts WHERE name = 'Legacy'`).Scan(&currency); err != nil {
+		t.Fatal(err)
+	}
+	if currency != "EUR" {
+		t.Errorf("backfilled account currency = %q, want EUR", currency)
+	}
+	if _, err := d.Exec(`INSERT INTO fx_rates(base, quote, date, rate_micros) VALUES ('EUR', 'USD', '2027-01-01', 1100000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO fx_rates(base, quote, date, rate_micros) VALUES ('EUR', 'USD', '2027-01-02', 0)`); err == nil {
+		t.Error("fx_rates rate_micros CHECK not enforced")
+	}
+	if _, err := d.Exec(`INSERT INTO fx_rates(base, quote, date, rate_micros) VALUES ('EUR', 'USD', '2027-01-01', 1200000)`); err == nil {
+		t.Error("fx_rates primary key not enforced")
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -28,11 +27,12 @@ type transactionsModel struct {
 	categoryID   int64
 	categoryName string
 	direction    string
+	tags         []string
 	sortBy       string
 }
 
 func newTransactions(s *store.Store) transactionsModel {
-	m := transactionsModel{store: s, month: time.Now().Format("2006-01")}
+	m := transactionsModel{store: s, month: clock().Format("2006-01")}
 	m.refresh()
 	return m
 }
@@ -40,7 +40,7 @@ func newTransactions(s *store.Store) transactionsModel {
 func (m *transactionsModel) filter() store.TransactionFilter {
 	return store.TransactionFilter{
 		Month: m.month, AccountID: m.accountID, CategoryID: m.categoryID,
-		Direction: m.direction, Search: m.search, Sort: m.sortBy,
+		Direction: m.direction, Search: m.search, Tags: m.tags, Sort: m.sortBy,
 	}
 }
 
@@ -74,6 +74,9 @@ func (m *transactionsModel) chips() string {
 	}
 	if m.direction != "" {
 		parts = append(parts, m.direction)
+	}
+	if len(m.tags) > 0 {
+		parts = append(parts, "!"+strings.Join(m.tags, ","))
 	}
 	if m.sortBy != "" {
 		parts = append(parts, "sort:"+m.sortBy)
@@ -124,9 +127,12 @@ func (m *transactionsModel) update(msg tea.KeyMsg, h int) updateResult {
 		return updateResult{form: m.searchForm()}
 	case "f":
 		return updateResult{form: m.filterForm()}
+	case "F":
+		return updateResult{form: m.saveFilterForm()}
 	case "x":
 		m.search, m.accountID, m.accountName = "", 0, ""
 		m.categoryID, m.categoryName, m.direction = 0, "", ""
+		m.tags = nil
 		m.sortBy = ""
 		m.cursor, m.offset = 0, 0
 		m.refresh()
@@ -165,7 +171,7 @@ func (m *transactionsModel) update(msg tea.KeyMsg, h int) updateResult {
 		return updateResult{status: m.monthLabel()}
 	case "a":
 		if m.month == "" {
-			m.month = time.Now().Format("2006-01")
+			m.month = clock().Format("2006-01")
 		} else {
 			m.month = ""
 		}
@@ -257,7 +263,11 @@ func (m *transactionsModel) view(w, h int) string {
 		if t.Direction == "in" {
 			amtStyle = styleGood
 		}
-		amt := money.Signed(t.Amount, t.Direction, m.sym)
+		amtSym := m.sym
+		if t.Currency != "" {
+			amtSym = money.Symbol(t.Currency)
+		}
+		amt := money.Signed(t.Amount, t.Direction, amtSym)
 		var cells []string
 		switch len(cols) {
 		case 3:
@@ -282,13 +292,15 @@ func (m *transactionsModel) txSpecs(t *model.Transaction) []fieldSpec {
 	accounts := m.store.AccountNames()
 	categories := append([]string{optionNone}, m.store.CategoryNames()...)
 	specs := []fieldSpec{
-		{Label: "Amount", Placeholder: "12.50 (expressions ok: 12+4.50)"},
+		{Label: "Amount", Placeholder: "12.50 (expressions ok: 12+4.50)", Validate: positiveAmount},
 		{Label: "Description", Placeholder: "Coffee"},
 		{Label: "Account", Options: accounts},
 		{Label: "Category", Options: categories},
-		{Label: "Date", Value: time.Now().Format("2006-01-02")},
+		{Label: "Date", Value: clock().Format("2006-01-02"), Validate: dateField},
 		{Label: "Type", Options: []string{"out", "in"}},
 		{Label: "Notes"},
+		{Label: "Split", Placeholder: "Groceries:30, Dining:15 (optional; replaces category)"},
+		{Label: "Tags", Placeholder: "work, trip (comma separated)"},
 	}
 	if t != nil {
 		specs[0].Value = amountString(t.Amount)
@@ -298,10 +310,40 @@ func (m *transactionsModel) txSpecs(t *model.Transaction) []fieldSpec {
 		specs[4].Value = t.Date
 		specs[5].Value = t.Direction
 		specs[6].Value = t.Notes
+		specs[8].Value = strings.Join(t.Tags, ", ")
+		if len(t.Splits) > 0 {
+			specs[3].Value = ""
+			specs[7].Value = formatSplitSpec(t.Splits)
+		}
 	} else {
 		specs[2].Value = m.store.DefaultAccountName()
 	}
 	return specs
+}
+
+// splitTagList parses a comma-separated tag field.
+func splitTagList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// formatSplitSpec renders split legs back into "Category:Amount, ..." for the
+// edit form.
+func formatSplitSpec(splits []model.Split) string {
+	parts := make([]string, len(splits))
+	for i, sp := range splits {
+		name := sp.CategoryName
+		if name == "" {
+			name = "?"
+		}
+		parts[i] = name + ":" + amountString(sp.Amount)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (m *transactionsModel) parseTx(v []string) (model.NewTransaction, error) {
@@ -333,9 +375,20 @@ func (m *transactionsModel) parseTx(v []string) (model.NewTransaction, error) {
 	if strings.EqualFold(strings.TrimSpace(v[5]), "in") {
 		dir = "in"
 	}
+	var splits []model.Split
+	if spec := strings.TrimSpace(v[7]); spec != "" {
+		if catID != nil {
+			return nt, fmt.Errorf("choose either a category or split legs, not both")
+		}
+		splits, err = m.store.ParseSplitSpec(spec)
+		if err != nil {
+			return nt, err
+		}
+	}
 	return model.NewTransaction{
 		AccountID: acc.ID, CategoryID: catID, Amount: amount, Direction: dir,
 		Description: strings.TrimSpace(v[1]), Date: date, Notes: strings.TrimSpace(v[6]),
+		Splits: splits, Tags: splitTagList(v[8]),
 	}, nil
 }
 
@@ -354,7 +407,12 @@ func (m *transactionsModel) newForm() *formModel {
 
 func (m *transactionsModel) editForm() *formModel {
 	t := m.txs[m.cursor]
-	return newForm(fmt.Sprintf("Edit transaction #%d", t.ID), m.txSpecs(&t), func(v []string) (string, error) {
+	old := model.NewTransaction{
+		AccountID: t.AccountID, CategoryID: t.CategoryID, Amount: t.Amount,
+		Direction: t.Direction, Description: t.Description, Date: t.Date, Notes: t.Notes,
+		Splits: t.Splits, Tags: t.Tags,
+	}
+	f := newForm(fmt.Sprintf("Edit transaction #%d", t.ID), m.txSpecs(&t), func(v []string) (string, error) {
 		nt, err := m.parseTx(v)
 		if err != nil {
 			return "", err
@@ -364,6 +422,13 @@ func (m *transactionsModel) editForm() *formModel {
 		}
 		return "Transaction updated", nil
 	})
+	f.undo = func() (string, error) {
+		if err := m.store.UpdateTransaction(t.ID, old); err != nil {
+			return "", err
+		}
+		return "Transaction restored", nil
+	}
+	return f
 }
 
 func (m *transactionsModel) transferForm() *formModel {
@@ -379,8 +444,8 @@ func (m *transactionsModel) transferForm() *formModel {
 	specs := []fieldSpec{
 		{Label: "From account", Options: accounts, Value: from},
 		{Label: "To account", Options: accounts, Value: to},
-		{Label: "Amount", Placeholder: "500"},
-		{Label: "Date", Value: time.Now().Format("2006-01-02")},
+		{Label: "Amount", Placeholder: "500", Validate: positiveAmount},
+		{Label: "Date", Value: clock().Format("2006-01-02"), Validate: dateField},
 		{Label: "Notes"},
 	}
 	return newForm("Transfer between accounts", specs, func(v []string) (string, error) {
@@ -423,13 +488,46 @@ func (m *transactionsModel) searchForm() *formModel {
 func (m *transactionsModel) filterForm() *formModel {
 	accounts := append([]string{optionAny}, m.store.AccountNames()...)
 	categories := append([]string{optionAny}, m.store.CategoryNames()...)
+	tagOpts := append([]string{optionAny}, m.store.TagNames()...)
+	savedOpts := []string{optionNone}
+	if saved, err := m.store.SavedFilters(); err == nil {
+		for _, sf := range saved {
+			savedOpts = append(savedOpts, sf.Name)
+		}
+	}
+	tagValue := ""
+	if len(m.tags) == 1 {
+		tagValue = m.tags[0]
+	}
 	f := newForm("Filter transactions", []fieldSpec{
 		{Label: "Account", Options: accounts, Value: m.accountName},
 		{Label: "Category", Options: categories, Value: m.categoryName},
 		{Label: "Direction", Options: []string{optionAny, "in", "out"}, Value: m.direction},
+		{Label: "Tag", Options: tagOpts, Value: tagValue},
+		{Label: "Saved filter", Options: savedOpts, Value: ""},
 	}, nil)
 	f.onApp = func(a *App) (string, error) {
 		t := &a.transactions
+		if savedName := strings.TrimSpace(f.fields[4].value()); savedName != "" {
+			sf, err := a.store.SavedFilterByName(savedName)
+			if err != nil {
+				return "", err
+			}
+			tf, err := a.store.ResolveFilter(sf.Spec)
+			if err != nil {
+				return "", err
+			}
+			t.month = sf.Spec.Month
+			t.search = sf.Spec.Search
+			t.accountID, t.accountName = tf.AccountID, sf.Spec.Account
+			t.categoryID, t.categoryName = tf.CategoryID, sf.Spec.Category
+			t.direction = tf.Direction
+			t.tags = append([]string(nil), tf.Tags...)
+			t.sortBy = sf.Spec.Sort
+			t.cursor, t.offset = 0, 0
+			t.refresh()
+			return "Filter applied: " + sf.Name, nil
+		}
 		t.accountID, t.accountName = 0, ""
 		if name := f.fields[0].value(); name != "" {
 			acc, err := a.store.AccountByName(name)
@@ -447,11 +545,39 @@ func (m *transactionsModel) filterForm() *formModel {
 			t.categoryID, t.categoryName = cat.ID, cat.Name
 		}
 		t.direction = f.fields[2].value()
+		t.tags = nil
+		if name := f.fields[3].value(); name != "" {
+			t.tags = []string{name}
+		}
 		t.cursor, t.offset = 0, 0
 		t.refresh()
 		return "Filter updated", nil
 	}
 	return f
+}
+
+// saveFilterForm saves the current transaction filters under a name.
+func (m *transactionsModel) saveFilterForm() *formModel {
+	return newForm("Save current filter", []fieldSpec{
+		{Label: "Name", Placeholder: "e.g. Coffee in January"},
+	}, func(v []string) (string, error) {
+		name := strings.TrimSpace(v[0])
+		if name == "" {
+			return "", fmt.Errorf("name is required")
+		}
+		spec := store.FilterSpec{
+			Month: m.month, Account: m.accountName, Category: m.categoryName,
+			Direction: m.direction, Search: m.search,
+			Tags: append([]string(nil), m.tags...), Sort: m.sortBy,
+		}
+		if spec.IsEmpty() {
+			return "", fmt.Errorf("no active filter to save")
+		}
+		if _, err := m.store.SaveFilter(name, spec); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Filter saved as %q", name), nil
+	})
 }
 
 func (m *transactionsModel) quickForm() *formModel {
@@ -468,13 +594,17 @@ func (m *transactionsModel) quickForm() *formModel {
 			return "", err
 		}
 		var accName, catName string
-		var desc []string
+		var tags, desc []string
 		for _, p := range parts[1:] {
 			switch {
 			case strings.HasPrefix(p, "@"):
 				accName = p[1:]
 			case strings.HasPrefix(p, "#"):
 				catName = p[1:]
+			case strings.HasPrefix(p, "!"):
+				if tag := strings.TrimSpace(p[1:]); tag != "" {
+					tags = append(tags, tag)
+				}
 			default:
 				desc = append(desc, p)
 			}
@@ -496,7 +626,8 @@ func (m *transactionsModel) quickForm() *formModel {
 		}
 		if _, err := m.store.AddTransaction(model.NewTransaction{
 			AccountID: acc.ID, CategoryID: catID, Amount: amount, Direction: "out",
-			Description: strings.Join(desc, " "), Date: time.Now().Format("2006-01-02"),
+			Description: strings.Join(desc, " "), Date: clock().Format("2006-01-02"),
+			Tags: tags,
 		}); err != nil {
 			return "", err
 		}
@@ -558,7 +689,7 @@ func (m *transactionsModel) deleteForm() *formModel {
 			if _, err := m.store.AddTransaction(model.NewTransaction{
 				AccountID: t.AccountID, CategoryID: t.CategoryID, BillID: t.BillID,
 				Amount: t.Amount, Direction: t.Direction, Description: t.Description,
-				Date: t.Date, Notes: t.Notes,
+				Date: t.Date, Notes: t.Notes, Splits: t.Splits, Tags: t.Tags,
 			}); err != nil {
 				return "", err
 			}

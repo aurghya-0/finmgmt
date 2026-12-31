@@ -9,7 +9,7 @@
 <text x="18.0" y="51.0" fill="#ff87d7" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">finmgmt</text>
 <text x="76.8" y="51.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  personal finance</text>
 <text x="228.0" y="51.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">                                                                     </text>
-<text x="807.6" y="51.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">Mon Dec 21, 2026</text>
+<text x="807.6" y="51.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">Mon Mar 15, 2027</text>
 <text x="18.0" y="71.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">╭────────────────╮</text>
 <text x="169.2" y="71.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="71.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">╭─────────────────────────────────────────────────────────────────────────────────────────╮</text>
@@ -19,12 +19,12 @@
 <text x="160.8" y="91.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="169.2" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="91.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
-<text x="186.0" y="91.0" fill="#ff87d7" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">Recurring bills</text>
-<text x="312.0" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  </text>
-<text x="328.8" y="91.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">· 4</text>
-<text x="354.0" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  </text>
-<text x="370.8" y="91.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">next due 2026-12-19</text>
-<text x="530.4" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">                                                </text>
+<text x="186.0" y="91.0" fill="#ff87d7" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">Recurring</text>
+<text x="261.6" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  </text>
+<text x="278.4" y="91.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">· 4</text>
+<text x="303.6" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  </text>
+<text x="320.4" y="91.0" fill="#6c6c6c" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">next due 2027-03-13</text>
+<text x="480.0" y="91.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">                                                      </text>
 <text x="933.6" y="91.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="18.0" y="111.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="26.4" y="111.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">                </text>
@@ -53,31 +53,31 @@
 <text x="169.2" y="171.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="171.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <rect x="186.0" y="156.0" width="747.6" height="20" fill="#5f5fd7"/>
-<text x="186.0" y="171.0" fill="#ffffff" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2026-12-19  Gym                                         $30.00  monthly    Checking      </text>
+<text x="186.0" y="171.0" fill="#ffffff" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2027-03-13  Gym                                        -$30.00  monthly    Checking      </text>
 <text x="933.6" y="171.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="18.0" y="191.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <rect x="26.4" y="176.0" width="134.4" height="20" fill="#5f5fd7"/>
-<text x="26.4" y="191.0" fill="#ffffff" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">4 Bills         </text>
+<text x="26.4" y="191.0" fill="#ffffff" font-weight="bold" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">4 Recurring     </text>
 <text x="160.8" y="191.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="169.2" y="191.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="191.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
-<text x="186.0" y="191.0" fill="#ffaf00" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2026-12-25</text>
-<text x="270.0" y="191.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  Internet                                    $59.99  monthly    Checking      </text>
+<text x="186.0" y="191.0" fill="#ffaf00" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2027-03-19</text>
+<text x="270.0" y="191.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  Internet                                   -$59.99  monthly    Checking      </text>
 <text x="933.6" y="191.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="18.0" y="211.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="26.4" y="211.0" fill="#8a8a8a" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">5 Reports       </text>
 <text x="160.8" y="211.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="169.2" y="211.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="211.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
-<text x="186.0" y="211.0" fill="#ffaf00" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2026-12-28</text>
-<text x="270.0" y="211.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  Netflix                                     $15.49  monthly    Credit card   </text>
+<text x="186.0" y="211.0" fill="#ffaf00" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2027-03-22</text>
+<text x="270.0" y="211.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">  Netflix                                    -$15.49  monthly    Credit card   </text>
 <text x="933.6" y="211.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="18.0" y="231.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="26.4" y="231.0" fill="#8a8a8a" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">6 Budgets       </text>
 <text x="160.8" y="231.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="169.2" y="231.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="231.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
-<text x="186.0" y="231.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2027-01-01  Rent                                     $1,200.00  monthly    Checking      </text>
+<text x="186.0" y="231.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">2027-04-01  Rent                                    -$1,200.00  monthly    Checking      </text>
 <text x="933.6" y="231.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="18.0" y="251.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">│</text>
 <text x="26.4" y="251.0" fill="#8a8a8a" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">7 Goals         </text>
@@ -203,5 +203,5 @@
 <text x="169.2" y="591.0" fill="#cdd6f4" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> </text>
 <text x="177.6" y="591.0" fill="#444444" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14">╰─────────────────────────────────────────────────────────────────────────────────────────╯</text>
 <rect x="18.0" y="616.0" width="924.0" height="20" fill="#303030"/>
-<text x="18.0" y="631.0" fill="#bcbcbc" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> j/k move · n new bill · e edit · p pay · P post due · a show all · q quit                                    </text>
+<text x="18.0" y="631.0" fill="#bcbcbc" xml:space="preserve" font-family="'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace" font-size="14"> j/k move · n new · e edit · p pay or record · P post due · a show all · q quit                               </text>
 </svg>
