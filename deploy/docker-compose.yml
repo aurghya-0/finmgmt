@@ -1,5 +1,7 @@
-# Self-contained stack: finmgmt server + Caddy for automatic HTTPS.
-# Easiest setup: sudo bash deploy/docker-setup.sh -d finance.example.com
+# Base stack: finmgmt server bound to loopback on the host.
+# Use deploy/docker-compose.caddy.yml as an extra -f file to bundle Caddy when
+# host ports 80/443 are free. If you already run a reverse proxy on 80/443,
+# run this base file only and proxy your domain to http://127.0.0.1:8787.
 services:
   finmgmt:
     build:
@@ -9,28 +11,10 @@ services:
     restart: unless-stopped
     environment:
       FINMGMT_SERVER_TOKEN: ${FINMGMT_SERVER_TOKEN:?set FINMGMT_SERVER_TOKEN in deploy/.env}
-    expose:
-      - "8787"
+    ports:
+      - "127.0.0.1:8787:8787"
     volumes:
       - finmgmt-data:/data
 
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    depends_on:
-      - finmgmt
-    environment:
-      FINMGMT_DOMAIN: ${FINMGMT_DOMAIN:?set FINMGMT_DOMAIN in deploy/.env}
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-
 volumes:
   finmgmt-data:
-  caddy-data:
-  caddy-config:

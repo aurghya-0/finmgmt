@@ -1,0 +1,27 @@
+# Optional override: bundles Caddy for automatic HTTPS.
+# Use together with docker-compose.yml when ports 80 and 443 are free:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.caddy.yml ...
+services:
+  finmgmt:
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - finmgmt
+    environment:
+      FINMGMT_DOMAIN: ${FINMGMT_DOMAIN:?set FINMGMT_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

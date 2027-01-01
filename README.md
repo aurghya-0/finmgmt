@@ -356,18 +356,27 @@ cd /opt/finmgmt
 sudo bash deploy/docker-setup.sh -d finance.example.com
 ```
 
-If Docker is not installed yet, add `--install-docker` (installs Docker from `get.docker.com`). The script generates a server token and writes it to `deploy/.env` (mode 600, gitignored), builds the server image, starts `finmgmt` plus Caddy for automatic HTTPS via `deploy/docker-compose.yml`, waits for `https://finance.example.com/healthz`, and prints the token plus ready-to-run client commands.
+If Docker is not installed yet, add `--install-docker` (installs Docker from `get.docker.com`). The script generates a server token and writes it to `deploy/.env` (mode 600, gitignored), builds the server image, starts the stack, waits for `/healthz`, and prints the token plus ready-to-run client commands.
 
-Manage the stack with:
+**If ports 80/443 are free** it bundles Caddy (`deploy/docker-compose.caddy.yml`) for automatic HTTPS. **If another service already owns port 80 or 443**, the script detects that, skips Caddy, and publishes finmgmt only on `127.0.0.1:8787` so your existing reverse proxy can forward your domain to it. You can also force either mode with `--with-caddy` or `--no-caddy`:
+
+- With an existing Caddy: add `finance.example.com { reverse_proxy 127.0.0.1:8787 }` and reload.
+- With nginx: proxy the domain to `http://127.0.0.1:8787` (set `Host` and `X-Forwarded-Proto https`).
+
+Manage the stack with (include `-f deploy/docker-compose.caddy.yml` when using bundled Caddy; the script prints the exact commands for the selected mode):
 
 ```sh
+# bundled Caddy mode
+sudo docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.caddy.yml --env-file deploy/.env logs -f
+sudo docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.caddy.yml --env-file deploy/.env up -d --build   # after pulling updates
+sudo docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.caddy.yml --env-file deploy/.env down
+
+# external reverse proxy mode
 sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs -f
-sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env restart
-sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build   # after pulling updates
-sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
+sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 ```
 
-The mirror database lives in the `finmgmt-data` Docker volume. To set it up manually instead, write `FINMGMT_DOMAIN` and `FINMGMT_SERVER_TOKEN` into `deploy/.env` and run `docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build` from the repository root.
+The mirror database lives in the `finmgmt-data` Docker volume. To set it up manually instead, write `FINMGMT_DOMAIN` and `FINMGMT_SERVER_TOKEN` into `deploy/.env`, then run `docker compose -f deploy/docker-compose.yml [-f deploy/docker-compose.caddy.yml] --env-file deploy/.env up -d --build` from the repository root.
 
 The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with a sidecar `server.db.meta.json` for revision metadata, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The dashboard is read-only by design: edits happen in the CLI/TUI, so there is no server-side write path to merge back.
 
