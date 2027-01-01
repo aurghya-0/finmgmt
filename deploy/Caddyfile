@@ -1,0 +1,5 @@
+# Put your domain here; Caddy obtains and renews TLS automatically.
+finance.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787
+}

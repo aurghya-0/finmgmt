@@ -1,0 +1,24 @@
+[Unit]
+Description=finmgmt sync server (web dashboard, sync API, MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=finmgmt
+Group=finmgmt
+Environment=FINMGMT_DIR=/var/lib/finmgmt
+Environment=FINMGMT_SERVER_TOKEN=replace-with-a-long-random-token
+ExecStart=/usr/local/bin/finmgmt serve -addr 127.0.0.1:8787
+Restart=on-failure
+RestartSec=3
+StateDirectory=finmgmt
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/finmgmt
+
+[Install]
+WantedBy=multi-user.target

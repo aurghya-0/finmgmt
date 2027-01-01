@@ -31,9 +31,17 @@ func runCaptured(t *testing.T, fn func() error) (string, error) {
 	os.Stdout = w
 	defer func() { os.Stdout = old }()
 
+	done := make(chan struct{})
+	var out []byte
+	var readErr error
+	go func() {
+		out, readErr = io.ReadAll(r)
+		close(done)
+	}()
 	runErr := fn()
 	w.Close()
-	out, readErr := io.ReadAll(r)
+	os.Stdout = old
+	<-done
 	r.Close()
 	if readErr != nil {
 		t.Fatal(readErr)

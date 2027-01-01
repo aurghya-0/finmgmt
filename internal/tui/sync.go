@@ -1,0 +1,122 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/aurghya-0/finmgmt/internal/syncer"
+)
+
+const syncPollInterval = 5 * time.Second
+
+type syncTickMsg struct{}
+
+type syncDoneMsg struct {
+	status syncer.Status
+	err    error
+	manual bool
+}
+
+func (a App) startSyncLoop() tea.Cmd {
+	if a.syncMgr == nil || !a.syncMgr.Enabled() {
+		return nil
+	}
+	return func() tea.Msg { return syncTickMsg{} }
+}
+
+func (a *App) triggerSync(manual bool) error {
+	if a.syncMgr == nil || !a.syncMgr.Enabled() {
+		return errors.New("sync not configured — run: finmgmt sync setup -url URL -token TOKEN")
+	}
+	if a.syncInFlight {
+		return errors.New("sync already in progress")
+	}
+	a.syncInFlight = true
+	a.syncConflict = false
+	a.syncStatus.Configured = true
+	a.syncStatus.State = "syncing"
+	a.syncStatus.Detail = ""
+	a.syncErr = ""
+	mgr := a.syncMgr
+	a.pendingCmd = func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		st, err := mgr.Push(ctx, false)
+		return syncDoneMsg{status: st, err: err, manual: manual}
+	}
+	return nil
+}
+
+func (a App) handleSyncTick() (tea.Model, tea.Cmd) {
+	if a.syncMgr == nil || !a.syncMgr.Enabled() {
+		return a, nil
+	}
+	var cmds []tea.Cmd
+	if !a.syncInFlight && !a.syncConflict && !(a.syncStatus.State == "error" && a.syncErr != "") {
+		dirty, err := a.syncMgr.Dirty()
+		if err != nil {
+			a.syncErr = err.Error()
+			a.syncStatus.Configured = true
+			a.syncStatus.State = "error"
+			a.syncStatus.Detail = err.Error()
+		} else if dirty {
+			_ = a.triggerSync(false)
+			if a.pendingCmd != nil {
+				cmds = append(cmds, a.pendingCmd)
+				a.pendingCmd = nil
+			}
+		}
+	}
+	cmds = append(cmds, tea.Tick(syncPollInterval, func(time.Time) tea.Msg { return syncTickMsg{} }))
+	return a, tea.Batch(cmds...)
+}
+
+func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
+	a.syncInFlight = false
+	a.syncStatus = msg.status
+	if msg.err != nil {
+		a.syncErr = msg.err.Error()
+		var conflict *syncer.ConflictError
+		a.syncConflict = errors.As(msg.err, &conflict)
+		if msg.manual {
+			return a, a.setStatus("Sync failed: "+msg.err.Error(), true)
+		}
+		return a, nil
+	}
+	a.syncErr = ""
+	a.syncConflict = false
+	if msg.manual {
+		return a, a.setStatus(fmt.Sprintf("Synced revision %d", msg.status.Revision), false)
+	}
+	return a, nil
+}
+
+func (a App) syncBadge() string {
+	if a.syncMgr == nil || (!a.syncStatus.Configured && a.syncStatus.State == "local") {
+		return styleMuted.Render("○ local only")
+	}
+	if a.syncInFlight || a.syncStatus.State == "syncing" {
+		return styleWarn.Render("⟳ syncing…")
+	}
+	if a.syncConflict || a.syncStatus.State == "conflict" {
+		return styleErr.Render("✗ sync conflict")
+	}
+	if a.syncStatus.State == "error" || a.syncErr != "" {
+		return styleErr.Render("✗ sync error")
+	}
+	if a.syncStatus.State == "synced" {
+		when := ""
+		if !a.syncStatus.LastSync.IsZero() {
+			when = " " + a.syncStatus.LastSync.Local().Format("15:04")
+		}
+		return styleGood.Render("● synced" + when)
+	}
+	if a.syncStatus.Configured {
+		return styleWarn.Render("● unsynced")
+	}
+	return styleMuted.Render("○ local only")
+}

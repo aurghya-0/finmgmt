@@ -453,3 +453,11 @@ func (s *Store) DefaultAccountName() string {
 	}
 	return ""
 }
+
+// SyncGeneration returns the database change generation maintained by the
+// sync triggers. It increases on every insert, update or delete of user data.
+func (s *Store) SyncGeneration() (int64, error) {
+	var gen int64
+	err := s.DB.QueryRow(`SELECT value FROM sync_meta WHERE key = 'generation'`).Scan(&gen)
+	return gen, err
+}

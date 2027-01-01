@@ -1,0 +1,598 @@
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/syncapi"
+)
+
+type webTemplates struct {
+	dashboard    *template.Template
+	transactions *template.Template
+	friends      *template.Template
+	login        *template.Template
+}
+
+func parseWebTemplates() (webTemplates, error) {
+	var t webTemplates
+	pages := []struct {
+		dst  **template.Template
+		name string
+		body string
+	}{
+		{&t.dashboard, "dashboard", dashboardPage},
+		{&t.transactions, "transactions", transactionsPage},
+		{&t.friends, "friends", friendsPage},
+		{&t.login, "login", loginPage},
+	}
+	for _, p := range pages {
+		parsed, err := template.New(p.name).Parse(layoutTemplate + p.body)
+		if err != nil {
+			return t, fmt.Errorf("parse %s template: %w", p.name, err)
+		}
+		*p.dst = parsed
+	}
+	return t, nil
+}
+
+type baseData struct {
+	Page         string
+	Title        string
+	AuthEnabled  bool
+	Meta         syncapi.Status
+	MetaUpdated  string
+	MetaRevision string
+	Currency     string
+	Symbol       string
+}
+
+type accountRow struct {
+	Name     string
+	Kind     string
+	Currency string
+	Balance  string
+	Excluded bool
+}
+
+type transactionRow struct {
+	Date        string
+	Description string
+	Account     string
+	Category    string
+	Tags        []string
+	Amount      string
+	Inbound     bool
+}
+
+type budgetRow struct {
+	Category  string
+	Period    string
+	Spent     string
+	Available string
+	Remaining string
+	Width     int
+	Over      bool
+	Rollover  bool
+}
+
+type goalRow struct {
+	Name      string
+	Saved     string
+	Target    string
+	Remaining string
+	Due       string
+	Width     int
+}
+
+type billRow struct {
+	Due      string
+	Name     string
+	Account  string
+	Amount   string
+	Overdue  bool
+	Inbound  bool
+	Category string
+}
+
+type categoryRow struct {
+	Name  string
+	Total string
+	Width int
+	Share string
+}
+
+type partnerRow struct {
+	Name    string
+	Balance string
+	Status  string
+	Owed    bool
+	Settled bool
+}
+
+type dashboardData struct {
+	baseData
+	Month       string
+	MonthLabel  string
+	NetWorth    string
+	Assets      string
+	Liabilities string
+	Income      string
+	Expenses    string
+	Net         string
+	NetClass    string
+	SavingsRate int
+	HasIncome   bool
+	Accounts    []accountRow
+	Spending    []categoryRow
+	Budgets     []budgetRow
+	Goals       []goalRow
+	Bills       []billRow
+	Recent      []transactionRow
+	Receivable  string
+	Payable     string
+	FriendsNet  string
+	HasFriends  bool
+}
+
+type transactionsData struct {
+	baseData
+	Transactions []transactionRow
+	Accounts     []filterAccount
+	Query        string
+	Month        string
+	Direction    string
+	SelectedAcct string
+	FilterError  string
+	ShowingNote  string
+}
+
+type filterAccount struct {
+	ID       string
+	Name     string
+	Selected bool
+}
+
+type friendsData struct {
+	baseData
+	People     []partnerRow
+	Receivable string
+	Payable    string
+	Net        string
+	NetClass   string
+}
+
+type loginData struct {
+	Page        string
+	Title       string
+	Error       string
+	Next        string
+	AuthEnabled bool
+	Meta        syncapi.Status
+}
+
+func (s *Server) base(page, title string) baseData {
+	status := s.Status()
+	return baseData{
+		Page:         page,
+		Title:        title,
+		AuthEnabled:  s.authEnabled(),
+		Meta:         status,
+		MetaUpdated:  formatServerTime(status),
+		MetaRevision: formatRevision(status),
+	}
+}
+
+func formatServerTime(status syncapi.Status) string {
+	if status.Revision == 0 || status.UpdatedAt == "" {
+		return "awaiting first sync"
+	}
+	if t, err := time.Parse(time.RFC3339, status.UpdatedAt); err == nil {
+		return t.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	return status.UpdatedAt
+}
+
+func formatRevision(status syncapi.Status) string {
+	if status.Revision == 0 {
+		return "not synced yet"
+	}
+	dev := status.Device
+	if dev == "" {
+		dev = "unknown device"
+	}
+	return fmt.Sprintf("revision %d · %s", status.Revision, dev)
+}
+
+func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data any) {
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func rowForTransaction(date, desc, account, category string, tags []string, amount int64, direction, symbol string) transactionRow {
+	amt := money.Format(amount, symbol)
+	if direction == "in" {
+		amt = "+" + amt
+	} else {
+		amt = "-" + amt
+	}
+	return transactionRow{
+		Date: date, Description: desc, Account: account, Category: category,
+		Tags: tags, Amount: amt, Inbound: direction == "in",
+	}
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	status := s.Status()
+	now := time.Now()
+	month := now.Format("2006-01")
+	data := dashboardData{baseData: s.base("dashboard", "Overview"), Month: month}
+	if label, err := time.Parse("2006-01", month); err == nil {
+		data.MonthLabel = label.Format("January 2006")
+	}
+	err := s.queryStore(func(st *store.Store) error {
+		display := st.DisplayCurrency()
+		sym := money.Symbol(display)
+		data.Currency = display
+		data.Symbol = sym
+		data.Meta = status
+		data.MetaUpdated = formatServerTime(status)
+		data.MetaRevision = formatRevision(status)
+
+		assets, liabilities, err := st.NetWorthTotals()
+		if err != nil {
+			return err
+		}
+		data.Assets = money.Format(assets, sym)
+		data.Liabilities = money.Format(liabilities, sym)
+		data.NetWorth = money.Format(assets-liabilities, sym)
+
+		summary, err := st.MonthSummary(month)
+		if err != nil {
+			return err
+		}
+		data.Income = money.Format(summary.Income, sym)
+		data.Expenses = money.Format(summary.Expense, sym)
+		net := summary.Net()
+		data.Net = money.Format(net, sym)
+		if net > 0 {
+			data.Net = "+" + data.Net
+			data.NetClass = "pos"
+		} else if net < 0 {
+			data.NetClass = "neg"
+		}
+		if summary.Income > 0 {
+			data.HasIncome = true
+			data.SavingsRate = int(float64(net) / float64(summary.Income) * 100)
+		}
+
+		accounts, err := st.AccountBalances()
+		if err != nil {
+			return err
+		}
+		for _, a := range accounts {
+			accSym := sym
+			if a.Currency != "" {
+				accSym = money.Symbol(a.Currency)
+			}
+			data.Accounts = append(data.Accounts, accountRow{
+				Name: a.Name, Kind: a.Kind, Currency: a.Currency,
+				Balance: money.Format(a.Balance, accSym), Excluded: !a.IncludeInNetWorth,
+			})
+		}
+
+		spending, err := st.CategoryBreakdown(month, "out")
+		if err != nil {
+			return err
+		}
+		maxSpend := int64(0)
+		for _, c := range spending {
+			if c.Total > maxSpend {
+				maxSpend = c.Total
+			}
+		}
+		for i, c := range spending {
+			if i == 6 {
+				break
+			}
+			share := 0
+			if summary.Expense > 0 {
+				share = int(float64(c.Total) / float64(summary.Expense) * 100)
+			}
+			data.Spending = append(data.Spending, categoryRow{
+				Name: c.Category, Total: money.Format(c.Total, sym),
+				Width: func() int {
+					if maxSpend == 0 {
+						return 0
+					}
+					w := int(float64(c.Total) / float64(maxSpend) * 100)
+					if w < 2 {
+						w = 2
+					}
+					return w
+				}(),
+				Share: fmt.Sprintf("%d%%", share),
+			})
+		}
+
+		budgets, err := st.Budgets(month)
+		if err != nil {
+			return err
+		}
+		for _, b := range budgets {
+			width := 0
+			if b.Available() > 0 {
+				width = int(float64(b.Spent) / float64(b.Available()) * 100)
+				if width > 100 {
+					width = 100
+				}
+			}
+			data.Budgets = append(data.Budgets, budgetRow{
+				Category: b.Category, Period: b.Period,
+				Spent: money.Format(b.Spent, sym), Available: money.Format(b.Available(), sym),
+				Remaining: money.Format(b.Remaining(), sym), Width: width,
+				Over: b.Spent > b.Available(), Rollover: b.Rollover,
+			})
+		}
+
+		goals, err := st.Goals()
+		if err != nil {
+			return err
+		}
+		for _, g := range goals {
+			width := 0
+			if g.Target > 0 {
+				width = int(float64(g.Saved) / float64(g.Target) * 100)
+				if width > 100 {
+					width = 100
+				}
+			}
+			data.Goals = append(data.Goals, goalRow{
+				Name: g.Name, Saved: money.Format(g.Saved, sym), Target: money.Format(g.Target, sym),
+				Remaining: money.Format(g.Remaining(), sym), Due: g.DueDate, Width: width,
+			})
+		}
+
+		bills, err := st.UpcomingBills(now.Format("2006-01-02"), 14)
+		if err != nil {
+			return err
+		}
+		for _, b := range bills {
+			amount := money.Format(b.Amount, sym)
+			if b.Direction == "in" {
+				amount = "+" + amount
+			} else {
+				amount = "-" + amount
+			}
+			data.Bills = append(data.Bills, billRow{
+				Due: b.NextDue, Name: b.Name, Account: b.AccountName, Amount: amount,
+				Overdue: b.NextDue < now.Format("2006-01-02"), Inbound: b.Direction == "in",
+				Category: b.CategoryName,
+			})
+		}
+
+		friends, err := st.FriendBalances()
+		if err != nil {
+			return err
+		}
+		data.HasFriends = len(friends.People) > 0
+		data.Receivable = money.Format(friends.Receivable, sym)
+		data.Payable = money.Format(friends.Payable, sym)
+		data.FriendsNet = money.Format(friends.Net(), sym)
+
+		recent, err := st.Transactions(store.TransactionFilter{Limit: 12})
+		if err != nil {
+			return err
+		}
+		for _, tx := range recent {
+			txSym := sym
+			if tx.Currency != "" {
+				txSym = money.Symbol(tx.Currency)
+			}
+			desc := tx.Description
+			if desc == "" {
+				desc = "(no description)"
+			}
+			data.Recent = append(data.Recent, rowForTransaction(
+				tx.Date, desc, tx.AccountName, tx.CategoryName, tx.Tags, tx.Amount, tx.Direction, txSym,
+			))
+		}
+		return nil
+	})
+	if err != nil {
+		s.logger.Printf("web dashboard: %v", err)
+		http.Error(w, "could not load dashboard", http.StatusInternalServerError)
+		return
+	}
+	renderPage(w, http.StatusOK, s.webTemplate.dashboard, data)
+}
+
+func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
+	status := s.Status()
+	q := r.URL.Query()
+	month := strings.TrimSpace(q.Get("month"))
+	accountSel := strings.TrimSpace(q.Get("account"))
+	direction := strings.TrimSpace(q.Get("direction"))
+	search := strings.TrimSpace(q.Get("q"))
+	if direction != "in" && direction != "out" {
+		direction = ""
+	}
+	data := transactionsData{
+		baseData: s.base("transactions", "Transactions"),
+		Query:    search, Month: month, Direction: direction, SelectedAcct: accountSel,
+	}
+	if month != "" {
+		if _, err := time.Parse("2006-01", month); err != nil {
+			data.FilterError = "Invalid month filter; showing all months."
+			month = ""
+		}
+	}
+	err := s.queryStore(func(st *store.Store) error {
+		display := st.DisplayCurrency()
+		sym := money.Symbol(display)
+		data.Currency = display
+		data.Symbol = sym
+		data.Meta = status
+		data.MetaUpdated = formatServerTime(status)
+		data.MetaRevision = formatRevision(status)
+
+		accounts, err := st.Accounts()
+		if err != nil {
+			return err
+		}
+		var accountID int64
+		for _, a := range accounts {
+			id := strconv.FormatInt(a.ID, 10)
+			selected := accountSel == id
+			if selected {
+				accountID = a.ID
+			}
+			data.Accounts = append(data.Accounts, filterAccount{ID: id, Name: a.Name, Selected: selected})
+		}
+		txs, err := st.Transactions(store.TransactionFilter{
+			Month: month, AccountID: accountID, Direction: direction, Search: search,
+			Limit: 200, Sort: "date",
+		})
+		if err != nil {
+			return err
+		}
+		for _, tx := range txs {
+			txSym := sym
+			if tx.Currency != "" {
+				txSym = money.Symbol(tx.Currency)
+			}
+			desc := tx.Description
+			if desc == "" {
+				desc = "(no description)"
+			}
+			category := tx.CategoryName
+			if len(tx.Splits) > 0 {
+				category = "Split"
+			}
+			data.Transactions = append(data.Transactions, rowForTransaction(
+				tx.Date, desc, tx.AccountName, category, tx.Tags, tx.Amount, tx.Direction, txSym,
+			))
+		}
+		if len(txs) == 200 {
+			data.ShowingNote = "Showing the latest 200 matching transactions."
+		}
+		return nil
+	})
+	if err != nil {
+		s.logger.Printf("web transactions: %v", err)
+		http.Error(w, "could not load transactions", http.StatusInternalServerError)
+		return
+	}
+	renderPage(w, http.StatusOK, s.webTemplate.transactions, data)
+}
+
+func (s *Server) handleFriends(w http.ResponseWriter, r *http.Request) {
+	status := s.Status()
+	data := friendsData{baseData: s.base("friends", "Friends & splits")}
+	err := s.queryStore(func(st *store.Store) error {
+		display := st.DisplayCurrency()
+		sym := money.Symbol(display)
+		data.Currency = display
+		data.Symbol = sym
+		data.Meta = status
+		data.MetaUpdated = formatServerTime(status)
+		data.MetaRevision = formatRevision(status)
+
+		summary, err := st.FriendBalances()
+		if err != nil {
+			return err
+		}
+		data.Receivable = money.Format(summary.Receivable, sym)
+		data.Payable = money.Format(summary.Payable, sym)
+		data.Net = money.Format(summary.Net(), sym)
+		if summary.Net() > 0 {
+			data.NetClass = "pos"
+		} else if summary.Net() < 0 {
+			data.NetClass = "neg"
+		}
+		for _, p := range summary.People {
+			row := partnerRow{Name: p.Name, Balance: money.Format(p.Balance, sym), Settled: p.Balance == 0}
+			switch {
+			case p.Balance > 0:
+				row.Status = "owes you"
+				row.Owed = true
+				row.Balance = "+" + row.Balance
+			case p.Balance < 0:
+				row.Status = "you owe"
+				row.Balance = money.Format(-p.Balance, sym)
+			default:
+				row.Status = "settled up"
+				row.Balance = money.Format(0, sym)
+			}
+			data.People = append(data.People, row)
+		}
+		return nil
+	})
+	if err != nil {
+		s.logger.Printf("web friends: %v", err)
+		http.Error(w, "could not load friends", http.StatusInternalServerError)
+		return
+	}
+	renderPage(w, http.StatusOK, s.webTemplate.friends, data)
+}
+
+func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
+	if !s.authEnabled() {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	renderPage(w, http.StatusOK, s.webTemplate.login, loginData{
+		Page: "login", Title: "Sign in", AuthEnabled: true,
+		Next: safeNext(r.URL.Query().Get("next")),
+	})
+}
+
+func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
+	if !s.authEnabled() {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid login form", http.StatusBadRequest)
+		return
+	}
+	next := safeNext(r.FormValue("next"))
+	token := strings.TrimSpace(r.FormValue("token"))
+	if !s.tokenMatches(token) {
+		renderPage(w, http.StatusUnauthorized, s.webTemplate.login, loginData{
+			Page: "login", Title: "Sign in", AuthEnabled: true,
+			Error: "That token is not valid.", Next: next,
+		})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: s.cfg.Token, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+		MaxAge: 30 * 24 * 60 * 60,
+	})
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r), MaxAge: -1,
+	})
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}

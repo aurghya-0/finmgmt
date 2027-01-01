@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurghya-0/finmgmt/internal/backup"
 	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/syncer"
 )
 
 type screen int
@@ -77,10 +78,35 @@ type App struct {
 
 	calc calcModel
 	form *formModel
+
+	syncMgr      *syncer.Manager
+	syncStatus   syncer.Status
+	syncInFlight bool
+	syncConflict bool
+	syncErr      string
+	pendingCmd   tea.Cmd
+}
+
+// Option customizes the TUI model.
+type Option func(*App)
+
+// WithSync attaches a sync manager so the bottom bar shows sync status and
+// local changes are pushed automatically in the background.
+func WithSync(m *syncer.Manager) Option {
+	return func(a *App) {
+		if m == nil {
+			return
+		}
+		a.syncMgr = m
+		a.syncStatus = m.Status()
+		if a.syncStatus.State == "error" {
+			a.syncErr = a.syncStatus.Detail
+		}
+	}
 }
 
 // New builds the TUI model.
-func New(s *store.Store) App {
+func New(s *store.Store, opts ...Option) App {
 	applyTheme(s.GetSetting("theme", themeDefault))
 	a := App{store: s}
 	a.dashboard = newDashboard(s)
@@ -93,17 +119,23 @@ func New(s *store.Store) App {
 	a.friends = newFriends(s)
 	a.settings = newSettings(s)
 	a.calc = newCalc()
+	a.syncStatus = syncer.Status{State: "local"}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&a)
+		}
+	}
 	return a
 }
 
 // Run starts the TUI until the user quits.
-func Run(s *store.Store) error {
-	p := tea.NewProgram(New(s), tea.WithAltScreen(), tea.WithMouseCellMotion())
+func Run(s *store.Store, opts ...Option) error {
+	p := tea.NewProgram(New(s, opts...), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
 }
 
-func (a App) Init() tea.Cmd { return nil }
+func (a App) Init() tea.Cmd { return a.startSyncLoop() }
 
 func (a App) bodyHeight() int {
 	chrome := 3
@@ -173,6 +205,10 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.status, a.isErr = "", false
 		}
 		return a, nil
+	case syncTickMsg:
+		return a.handleSyncTick()
+	case syncDoneMsg:
+		return a.handleSyncDone(msg)
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 		return a, nil
@@ -200,6 +236,13 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+k":
 			a.form = a.paletteForm()
 			return a, nil
+		case "ctrl+s":
+			if err := a.triggerSync(true); err != nil {
+				return a, a.setStatus(err.Error(), true)
+			}
+			cmd := a.pendingCmd
+			a.pendingCmd = nil
+			return a, cmd
 		case "u":
 			fn := a.popUndo()
 			if fn == nil {
@@ -284,7 +327,9 @@ func (a App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if a.form == f {
 				a.form = nil
 			}
-			return a, a.setStatus(status, false)
+			cmd := a.pendingCmd
+			a.pendingCmd = nil
+			return a, tea.Batch(a.setStatus(status, false), cmd)
 		}
 		status, err := f.submit()
 		if err != nil {
@@ -402,7 +447,7 @@ func (a App) help() string {
 		}
 		return "j/k move · enter history · n friend · s split · l lend · b borrow · p settle · d delete · q quit"
 	case screenDashboard:
-		return "1-9 or tab switch screens · ctrl+k commands · = calculator · u undo · q quit"
+		return "1-9 or tab switch screens · ctrl+k commands · = calculator · ctrl+s sync · u undo · q quit"
 	case screenSettings:
 		if a.settings.rulesMode {
 			return "n new rule · d delete · esc back · q quit"
@@ -506,16 +551,34 @@ func (a App) helpBar() string {
 }
 
 func (a App) statusLine() string {
-	if a.status == "" {
+	badge := a.syncBadge()
+	if a.width <= 0 {
 		return ""
 	}
-	var line string
-	if a.isErr {
-		line = styleErr.Render("✗ " + a.status)
-	} else {
-		line = styleGood.Render("✓ " + a.status)
+	var left string
+	if a.status != "" {
+		if a.isErr {
+			left = styleErr.Render("✗ " + a.status)
+		} else {
+			left = styleGood.Render("✓ " + a.status)
+		}
 	}
-	return fitWidth(line, a.width)
+	badgeW := lipgloss.Width(badge)
+	if left == "" {
+		return fitWidth(padLeft(badge, a.width), a.width)
+	}
+	maxLeft := a.width - badgeW - 1
+	if maxLeft < 4 {
+		return fitWidth(left, a.width)
+	}
+	if lipgloss.Width(left) > maxLeft {
+		left = truncate(left, maxLeft)
+	}
+	gap := a.width - lipgloss.Width(left) - badgeW
+	if gap < 0 {
+		gap = 0
+	}
+	return fitWidth(left+strings.Repeat(" ", gap)+badge, a.width)
 }
 
 // ---------- command palette ----------
@@ -524,7 +587,7 @@ var paletteCommands = []string{
 	"Dashboard", "Transactions", "Accounts", "Recurring (bills)", "Reports", "Budgets", "Goals", "Friends", "Settings",
 	"New transaction", "New bill", "New budget", "New goal", "New friend", "Split transaction", "Split expense",
 	"Lend money", "Settle up", "Transfer", "Search transactions", "Calculator",
-	"Pay due bills", "Contribute to goal", "Export PDF report", "Backup now",
+	"Pay due bills", "Contribute to goal", "Export PDF report", "Backup now", "Sync now",
 }
 
 func (a App) paletteForm() *formModel {
@@ -607,6 +670,11 @@ func (a *App) runPalette(cmd string) (string, error) {
 			return "", err
 		}
 		return "Backup written to " + path, nil
+	case "Sync now":
+		if err := a.triggerSync(true); err != nil {
+			return "", err
+		}
+		return "Syncing…", nil
 	default:
 		return "", fmt.Errorf("unknown command %q", cmd)
 	}

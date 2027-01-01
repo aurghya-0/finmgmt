@@ -1,0 +1,12 @@
+.git
+.gitignore
+.idea
+.commandcode
+dist
+finmgmt
+finmgmt.exe
+*.db
+*.db-shm
+*.db-wal
+coverage.out
+docs/screenshots

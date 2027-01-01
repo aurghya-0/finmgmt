@@ -803,3 +803,94 @@ func TestMigrationV12SplitLinks(t *testing.T) {
 		t.Errorf("linked ledger entries after tx delete = %d (err=%v), want 0", linkedLedger, err)
 	}
 }
+
+func TestMigrationV13SyncGenerationAndSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != CurrentVersion() || version != 13 {
+		t.Errorf("version = %d, want %d (v13)", version, CurrentVersion())
+	}
+	gen := func() int64 {
+		var g int64
+		if err := d.QueryRow(`SELECT value FROM sync_meta WHERE key = 'generation'`).Scan(&g); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	start := gen()
+	if _, err := d.Exec(`INSERT INTO accounts(name, kind, currency) VALUES ('Test', 'cash', 'USD')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := gen(); got <= start {
+		t.Errorf("generation after insert = %d, want > %d", got, start)
+	}
+	if _, err := d.Exec(`UPDATE accounts SET opening_balance = 100 WHERE name = 'Test'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := gen(); got <= start+1 {
+		t.Errorf("generation after update = %d, want > %d", got, start+1)
+	}
+	if _, err := d.Exec(`DELETE FROM accounts WHERE name = 'Test'`); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := gen()
+	if afterDelete <= start+2 {
+		t.Errorf("generation after delete = %d, want > %d", afterDelete, start+2)
+	}
+
+	data, err := SnapshotBytes(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) == 0 {
+		t.Fatal("snapshot is empty")
+	}
+	snapPath := filepath.Join(t.TempDir(), "snap.db")
+	if err := os.WriteFile(snapPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyFile(snapPath); err != nil {
+		t.Fatalf("VerifyFile(snapshot): %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A non-database or corrupted file is rejected.
+	bad := filepath.Join(t.TempDir(), "bad.db")
+	if err := os.WriteFile(bad, []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyFile(bad); err == nil {
+		t.Error("VerifyFile accepted a non-database file")
+	}
+	// A database from a newer schema version is rejected.
+	future := filepath.Join(t.TempDir(), "future.db")
+	fd, err := sql.Open("sqlite", dsn(future))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`,
+		`INSERT INTO schema_migrations(version) VALUES (999)`,
+		`CREATE TABLE accounts (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE categories (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE transactions (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)`,
+	} {
+		if _, err := fd.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fd.Close()
+	if err := VerifyFile(future); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Errorf("VerifyFile(future) = %v, want newer-schema error", err)
+	}
+}

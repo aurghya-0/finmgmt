@@ -50,6 +50,12 @@
 - **Built-in calculator**: press `=` in the TUI (or run `finmgmt calc`) for arithmetic, percentages, variables and quick splits
 - **Configurable currency** (`USD`, `EUR`, `GBP`, `INR`, `JPY`, ...)
 
+**Remote & AI (optional)**
+
+- **Self-hosted sync**: push your SQLite database to a VPS, with automatic background pushes and a sync status badge in the TUI bottom bar
+- **Read-only web dashboard**: browse net worth, accounts, transactions, budgets, goals, bills and friends from any browser
+- **MCP server**: `finmgmt mcp` exposes your local finances to AI tools over stdio (read and write); the hosted server exposes read-only tools at `/mcp`
+
 ## Screenshots
 
 ![Transactions](docs/screenshots/transactions.svg)
@@ -115,6 +121,7 @@ Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `
 | `c` | Contribute to goal |
 | `i` | Import a CSV statement |
 | `=` | Open the calculator |
+| `ctrl+s` | Sync now (when a server is configured) |
 | `ctrl+k` | Command palette |
 | `u` | Undo the last action |
 | `enter` / `esc` | Submit / cancel a form |
@@ -125,6 +132,8 @@ In forms, `tab` moves between fields, `←`/`→` change select options, `space`
 Press `=` (or pick **Calculator** from the command palette) for the calculator overlay. It evaluates `+ - * / ( )`, contextual percentages (`1200 + 18%`, `1200 * 18%`), variables (`total = 1200/4`, then `total*3`), `ans` (the last saved result) and commas (`1,200/3`). The preview shows the exact result plus the rounded display-currency amount; `enter` saves to history, `↑`/`↓` recall earlier expressions and `esc` closes. For quick splits just type `1200/3`. The same engine powers `finmgmt calc "1200/3"` and all amount fields.
 
 The **Friends** screen (`8`) lists saved friends with their balance, opens a person's split/loan history with `enter`, and uses `n` friend · `s` split a transaction · `l` lend · `b` borrow · `p` settle · `d` delete friend. Splits are attached to a real outgoing transaction: choose it in the picker form (or press `S` on a selected transaction on the Transactions screen), then split it evenly or with custom shares. In a person's history, `x` deletes the selected entry or split (undo with `u`) and `esc` returns to the list. Saved friends appear as selectable checkboxes in the split form and as selectors for lending, borrowing and settling; new names typed into a split are saved automatically. Settling a friend records a matching account transaction (income when they pay you, expense when you pay them); deleting a settlement removes that transaction too.
+
+The bottom bar always shows sync status. Before sync is configured it reads `○ local only`; once configured it shows `● unsynced`, `● synced HH:MM` after a successful push, `⟳ syncing…` while working, or a conflict/error badge. The TUI pushes automatically a few seconds after local changes; `ctrl+s` (or **Sync now** in the command palette) pushes immediately. Conflicts are never overwritten automatically — resolve them from the CLI with `finmgmt sync pull -force` or `finmgmt sync push -force`.
 
 ## CLI
 
@@ -183,6 +192,15 @@ finmgmt borrow Bob -amount 20
 finmgmt settle Alice -amount 15
 finmgmt settle Bob -amount 10 -direction out -account Checking
 finmgmt calc "1200/3"
+
+finmgmt sync setup -url https://finance.example.com -token TOKEN [-device laptop]
+finmgmt sync status
+finmgmt sync push [-force]
+finmgmt sync pull [-force]
+finmgmt sync now
+finmgmt sync clear
+finmgmt serve [-addr 127.0.0.1:8787] [-db server.db] [-token TOKEN]
+finmgmt mcp [-read-only]
 
 finmgmt tag add -name work
 finmgmt tag list
@@ -289,6 +307,86 @@ Friends you mention in a split, loan or borrowing are saved automatically and ca
 
 Long reports paginate automatically, with the table header repeated on every page and a page number in the footer.
 
+### Sync, web dashboard and MCP
+
+`finmgmt` can push its SQLite database to a self-hosted **finmgmt server** on a VPS. The server keeps a mirror database and serves a read-only web dashboard, the sync API and a hosted MCP endpoint. Your local database remains the source of truth.
+
+**How sync works**
+
+- A push takes a consistent snapshot with SQLite `VACUUM INTO` and uploads it. A trigger-maintained generation counter makes detecting local changes cheap.
+- The server validates the snapshot, migrates it if needed, atomically swaps its mirror and increments its revision. The web dashboard and hosted MCP query that mirror.
+- Each client records the last synced revision and generation in `~/finmgmt/sync-state.json`; connection settings live in `~/finmgmt/sync.json` (owner-only, never included in the snapshot).
+- Pushes carry the last synced revision. If the server moved on (another device or a fresh setup), uploads return a conflict instead of silently overwriting. `finmgmt sync now` auto-pulls when the local database has no unsynced changes, auto-pushes when the server is at the same revision, and stops with instructions on a real conflict. `sync push -force` and `sync pull -force` resolve conflicts explicitly. A pull saves the previous database to `~/finmgmt/backups/pre-restore-*.db`.
+- Connection settings can also come from `FINMGMT_SERVER_URL`, `FINMGMT_SERVER_TOKEN` and `FINMGMT_DEVICE` (environment overrides win over `sync.json`). Non-loopback URLs must use HTTPS.
+
+**Connect from your computer**
+
+```sh
+finmgmt sync setup -url https://finance.example.com -token "$TOKEN" -device laptop
+finmgmt sync push            # first upload
+finmgmt sync status          # local and remote revision, up-to-date check
+finmgmt sync now             # push if needed, pull only if safe
+```
+
+Open the TUI afterwards: local changes are pushed automatically and the bottom bar shows `● synced 14:03` (or an unsynced/conflict/error badge). `ctrl+s` syncs immediately. To restore another device from the server, run `finmgmt sync pull`.
+
+**Host on a VPS**
+
+The server is the same binary: `finmgmt serve` listens on `127.0.0.1:8787` by default. Set a long random token (`openssl rand -hex 32`) via `-token` or `FINMGMT_SERVER_TOKEN`; binding a non-loopback address refuses to start without one. Put it behind a TLS reverse proxy (Caddy is simplest — see `deploy/Caddyfile`).
+
+With systemd on Debian/Ubuntu:
+
+```sh
+go build -trimpath -o finmgmt .          # or download a release binary
+sudo useradd --system --home /var/lib/finmgmt --shell /usr/sbin/nologin finmgmt
+sudo install -m 755 finmgmt /usr/local/bin/finmgmt
+sudo cp deploy/finmgmt.service /etc/systemd/system/finmgmt.service
+sudoedit /etc/systemd/system/finmgmt.service   # replace the token placeholder
+sudo systemctl daemon-reload && sudo systemctl enable --now finmgmt
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile  # set your domain
+sudo systemctl reload caddy
+```
+
+With Docker Compose (from the repository root):
+
+```sh
+export FINMGMT_SERVER_TOKEN=$(openssl rand -hex 32)
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with a sidecar `server.db.meta.json` for revision metadata, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The dashboard is read-only by design: edits happen in the CLI/TUI, so there is no server-side write path to merge back.
+
+**MCP**
+
+`finmgmt mcp` runs a local stdio MCP server against your local database with read and write tools. Add it to Claude Desktop, Cursor or any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "finmgmt": {
+      "command": "/path/to/finmgmt",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The hosted server also exposes Streamable HTTP MCP at `https://finance.example.com/mcp` (Bearer token required). It is **read-only** and mirrors the synced database:
+
+```json
+{
+  "mcpServers": {
+    "finmgmt-remote": {
+      "type": "http",
+      "url": "https://finance.example.com/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+Tools: `get_overview`, `list_accounts`, `list_transactions`, `get_transaction`, `list_categories`, `get_report`, `list_budgets`, `list_goals`, `list_bills`, `get_friends`. Local stdio additionally offers `add_transaction`, `edit_transaction`, `delete_transaction`, `add_goal` and `contribute_goal` (use `finmgmt mcp -read-only` to hide them). Monetary values in MCP results are decimal strings in major units; summaries include the `currency` code and `symbol`.
+
 ## Settings
 
 The Settings screen (`9`) manages:
@@ -306,6 +404,7 @@ The Settings screen (`9`) manages:
 
 - The database uses SQLite in WAL mode with schema migrations applied automatically.
 - At most one backup is made per day, the first time the app runs, and the last 14 are kept. `finmgmt backup restore <file|latest>` replaces the live database (the current one is saved aside first).
+- Optional sync metadata lives beside the database: `sync.json` (server URL/token/device, mode 0600) and `sync-state.json` (last synced revision/generation). They are local files and are never included in database snapshots or backups.
 
 ## Project layout
 
@@ -320,10 +419,15 @@ internal/
   db/         SQLite opening and schema migrations
   model/      shared data types
   money/      cents parsing, arithmetic and formatting
+  mcp/        MCP JSON-RPC server, tools and stdio/HTTP transports
   pdfreport/  monthly PDF report rendering
+  server/     self-hosted sync API, web dashboard and hosted MCP
   store/      all database queries
+  syncapi/    sync wire types and headers shared by client and server
+  syncer/     sync client, config/state and snapshot apply
   tui/        Bubble Tea interface
   version/    build metadata injected at release time
+deploy/       Dockerfile, docker-compose, systemd unit and Caddyfile
 ```
 
 ## Development

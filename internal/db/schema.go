@@ -5,7 +5,7 @@ import "database/sql"
 // migrations is an ordered list of schema versions. Each entry is a set of SQL
 // statements applied within one transaction. Never edit an entry once it has
 // shipped; append a new one instead.
-var migrations = [][]string{
+var migrations = append([][]string{
 	{
 		`CREATE TABLE settings (
 			key   TEXT PRIMARY KEY,
@@ -201,7 +201,7 @@ var migrations = [][]string{
 		`ALTER TABLE person_ledger ADD COLUMN transaction_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE`,
 		`CREATE UNIQUE INDEX idx_person_ledger_tx ON person_ledger(transaction_id) WHERE transaction_id IS NOT NULL`,
 	},
-}
+}, syncMigration())
 
 // schemaVersion returns the highest applied migration, or 0 when the
 // schema_migrations table does not exist yet.

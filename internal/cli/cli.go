@@ -11,6 +11,7 @@ import (
 	"github.com/aurghya-0/finmgmt/internal/config"
 	"github.com/aurghya-0/finmgmt/internal/db"
 	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/syncer"
 	"github.com/aurghya-0/finmgmt/internal/tui"
 	"github.com/aurghya-0/finmgmt/internal/version"
 )
@@ -61,6 +62,12 @@ func Run(args []string) error {
 		return cmdSettle(args[1:])
 	case "calc":
 		return cmdCalc(args[1:])
+	case "sync":
+		return cmdSync(args[1:])
+	case "serve", "server":
+		return cmdServe(args[1:])
+	case "mcp":
+		return cmdMCP(args[1:])
 	case "export":
 		return cmdExport(args[1:])
 	case "report":
@@ -120,7 +127,15 @@ func runTUI() error {
 		return err
 	}
 	defer s.Close()
-	return tui.Run(s)
+	var opts []tui.Option
+	mgr, err := syncer.NewManager(s.DB)
+	if err != nil {
+		return err
+	}
+	if mgr.Enabled() {
+		opts = append(opts, tui.WithSync(mgr))
+	}
+	return tui.Run(s, opts...)
 }
 
 func newFS(name string) *flag.FlagSet {
@@ -231,6 +246,13 @@ Usage:
   finmgmt borrow Bob -amount 20 [-desc ...] [-date ...]
   finmgmt settle Alice -amount 15 [-direction in|out] [-account Cash] [-desc ...] [-date ...]
   finmgmt calc "1200/3"            quick calculator (percentages, variables)
+
+  finmgmt sync setup -url https://finance.example.com -token TOKEN [-device NAME]
+  finmgmt sync [status|push [-force]|pull [-force]|now|clear]
+                                   sync the local database with a hosted server
+  finmgmt serve [-addr 127.0.0.1:8787] [-db server.db] [-token TOKEN]
+                                   host the web dashboard, sync API and hosted MCP
+  finmgmt mcp [-read-only]         run an MCP server on stdio for local tools
   finmgmt category add|list|rm ...
   finmgmt bill add|list|edit|pay|due|post-due|toggle ...   (alias: recurring)
   finmgmt bill add -name Salary -amount 3200 -due 2027-01-01 -in -freq monthly
