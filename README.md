@@ -358,10 +358,9 @@ sudo bash deploy/docker-setup.sh -d finance.example.com
 
 If Docker is not installed yet, add `--install-docker` (installs Docker from `get.docker.com`). The script generates a server token and writes it to `deploy/.env` (mode 600, gitignored), builds the server image, starts the stack, waits for `/healthz`, and prints the token plus ready-to-run client commands.
 
-**If ports 80/443 are free** it bundles Caddy (`deploy/docker-compose.caddy.yml`) for automatic HTTPS. **If another service already owns port 80 or 443**, the script detects that, skips Caddy, and publishes finmgmt on `127.0.0.1:8787` (or the next free loopback port up to `8797` if 8787 is already taken) so your existing reverse proxy can forward your domain to it. The chosen port is saved as `FINMGMT_PORT` in `deploy/.env`; override it with `--port PORT` if needed. You can also force either mode with `--with-caddy` or `--no-caddy`:
+**If ports 80/443 are free** it bundles Caddy (`deploy/docker-compose.caddy.yml`) for automatic HTTPS. **If another service already owns port 80 or 443**, the script detects that, skips Caddy, and publishes finmgmt on `127.0.0.1:8787` (or the next free loopback port up to `8797` if 8787 is already taken). The chosen port is saved as `FINMGMT_PORT` in `deploy/.env`; override it with `--port PORT` if needed. You can also force either mode with `--with-caddy` or `--no-caddy`.
 
-- With an existing Caddy: add `finance.example.com { reverse_proxy 127.0.0.1:8787 }` (use your `FINMGMT_PORT`) and reload.
-- With nginx: proxy the domain to `http://127.0.0.1:8787` (or your `FINMGMT_PORT`; set `Host` and `X-Forwarded-Proto https`).
+When the existing service on 80/443 is a **host Caddy** (or a Caddy container with a bind-mounted Caddyfile), the script configures it automatically: it inserts a marker-delimited managed site block for your domain pointing at `127.0.0.1:FINMGMT_PORT`, validates the config, backs it up to `<Caddyfile>.finmgmt.bak`, reloads Caddy and waits for HTTPS. Use `FINMGMT_CADDYFILE=/path/to/Caddyfile` if your Caddy config lives elsewhere, or `--manual-proxy` to skip automatic edits. For other reverse proxies (for example nginx), print the instructions and proxy the domain to `http://127.0.0.1:FINMGMT_PORT` (set `Host` and `X-Forwarded-Proto https`). Rerunning the script updates the same managed block instead of duplicating it.
 
 Manage the stack with (include `-f deploy/docker-compose.caddy.yml` when using bundled Caddy; the script prints the exact commands for the selected mode):
 
