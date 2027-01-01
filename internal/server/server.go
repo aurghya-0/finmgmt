@@ -112,7 +112,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.st = st
-	s.mcp = mcp.NewRPC(s.queryStore, true, cfg.Version)
+	s.mcp = mcp.NewRPC(s.queryStore, cfg.Version)
 	s.webTemplate, err = parseWebTemplates()
 	if err != nil {
 		st.Close()

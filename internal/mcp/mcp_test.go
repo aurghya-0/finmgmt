@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurghya-0/finmgmt/internal/db"
 	"github.com/aurghya-0/finmgmt/internal/model"
@@ -29,9 +29,9 @@ func testStore(t *testing.T) *store.Store {
 	return s
 }
 
-func testRPC(t *testing.T, s *store.Store, readOnly bool) *RPC {
+func testRPC(t *testing.T, s *store.Store) *RPC {
 	t.Helper()
-	return NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, readOnly, "test")
+	return NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, "test")
 }
 
 func rpcCall(t *testing.T, rpc *RPC, method string, params any) map[string]any {
@@ -84,7 +84,7 @@ func toolJSON(t *testing.T, rpc *RPC, name string, args map[string]any) (map[str
 
 func TestInitializeAndToolsList(t *testing.T) {
 	s := testStore(t)
-	rpc := testRPC(t, s, false)
+	rpc := testRPC(t, s)
 	init := rpcCall(t, rpc, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
@@ -97,6 +97,9 @@ func TestInitializeAndToolsList(t *testing.T) {
 	if info := result["serverInfo"].(map[string]any); info["name"] != "finmgmt" || info["version"] != "test" {
 		t.Errorf("serverInfo = %v", info)
 	}
+	if instructions, _ := result["instructions"].(string); !strings.Contains(instructions, "Read-only") {
+		t.Errorf("instructions should state read-only: %q", instructions)
+	}
 	// Unsupported requested protocol falls back to the latest version.
 	init = rpcCall(t, rpc, "initialize", map[string]any{"protocolVersion": "1999-01-01"})
 	if got := init["result"].(map[string]any)["protocolVersion"]; got != ProtocolVersion {
@@ -108,7 +111,8 @@ func TestInitializeAndToolsList(t *testing.T) {
 	names := map[string]bool{}
 	for _, raw := range tools {
 		def := raw.(map[string]any)
-		names[def["name"].(string)] = true
+		name := def["name"].(string)
+		names[name] = true
 		if def["description"] == "" || def["inputSchema"] == nil {
 			t.Errorf("incomplete tool def: %v", def)
 		}
@@ -116,18 +120,16 @@ func TestInitializeAndToolsList(t *testing.T) {
 	for _, want := range []string{
 		"get_overview", "list_accounts", "list_transactions", "get_transaction",
 		"list_categories", "get_report", "list_budgets", "list_goals", "list_bills", "get_friends",
-		"add_transaction", "edit_transaction", "delete_transaction", "add_goal", "contribute_goal",
 	} {
 		if !names[want] {
 			t.Errorf("tools/list missing %q", want)
 		}
 	}
-	readOnly := testRPC(t, s, true)
-	list = rpcCall(t, readOnly, "tools/list", nil)
-	for _, raw := range list["result"].(map[string]any)["tools"].([]any) {
-		name := raw.(map[string]any)["name"].(string)
-		if name == "add_transaction" || name == "edit_transaction" || name == "delete_transaction" || name == "add_goal" || name == "contribute_goal" {
-			t.Errorf("read-only registry exposes write tool %q", name)
+	for _, forbidden := range []string{
+		"add_transaction", "edit_transaction", "delete_transaction", "add_goal", "contribute_goal",
+	} {
+		if names[forbidden] {
+			t.Errorf("hosted MCP registry must be read-only, found %q", forbidden)
 		}
 	}
 
@@ -136,9 +138,9 @@ func TestInitializeAndToolsList(t *testing.T) {
 	if errObj, ok := resp["error"].(map[string]any); !ok || int(errObj["code"].(float64)) != -32601 {
 		t.Errorf("unknown method response = %v", resp)
 	}
-	resp = rpcCall(t, rpc, "tools/call", map[string]any{"name": "nope", "arguments": map[string]any{}})
+	resp = rpcCall(t, rpc, "tools/call", map[string]any{"name": "add_transaction", "arguments": map[string]any{}})
 	if errObj, ok := resp["error"].(map[string]any); !ok || int(errObj["code"].(float64)) != -32602 {
-		t.Errorf("unknown tool response = %v", resp)
+		t.Errorf("write tool call response = %v", resp)
 	}
 	// Notifications get no response and invalid JSON gets a parse error.
 	if _, has := rpc.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); has {
@@ -150,136 +152,45 @@ func TestInitializeAndToolsList(t *testing.T) {
 	}
 }
 
-func TestReadAndWriteTools(t *testing.T) {
+func TestReadTools(t *testing.T) {
 	s := testStore(t)
-	rpc := testRPC(t, s, false)
-
-	// Add a transaction through MCP (string amount, comma-separated tags).
-	out, isErr := toolJSON(t, rpc, "add_transaction", map[string]any{
-		"account": "Cash", "amount": "12.50", "description": "Coffee",
-		"category": "Dining", "date": "2027-03-15", "tags": "work, trip",
+	acc, err := s.AccountByName("Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dining, err := s.CategoryByName("Dining")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coffeeID, err := s.AddTransaction(model.NewTransaction{
+		AccountID: acc.ID, CategoryID: &dining.ID, Amount: 1575, Direction: "out",
+		Description: "Coffee", Date: "2027-03-15", Notes: "with milk", Tags: []string{"work", "trip"},
 	})
-	if isErr {
-		t.Fatalf("add_transaction error: %v", out)
+	if err != nil {
+		t.Fatal(err)
 	}
-	tx := out["transaction"].(map[string]any)
-	id := int64(tx["id"].(float64))
-	if tx["amount"] != "12.50" || tx["direction"] != "out" || tx["category"] != "Dining" || tx["currency"] != "USD" {
-		t.Errorf("added tx = %v", tx)
+	salary, err := s.CategoryByName("Salary")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if tags := tx["tags"].([]any); len(tags) != 2 || tags[0] != "trip" || tags[1] != "work" {
-		t.Errorf("tags = %v", tx["tags"])
+	if _, err := s.AddTransaction(model.NewTransaction{
+		AccountID: acc.ID, CategoryID: &salary.ID, Amount: 10000, Direction: "in", Description: "Gift", Date: "2027-03-16",
+	}); err != nil {
+		t.Fatal(err)
 	}
-
-	// Numeric amount works too.
-	out, isErr = toolJSON(t, rpc, "add_transaction", map[string]any{
-		"account": "Cash", "amount": 100, "description": "Gift", "direction": "in", "date": "2027-03-16",
-	})
-	if isErr {
-		t.Fatalf("numeric amount failed: %v", out)
+	if err := s.SetBudgetWith(dining.ID, 10000, "monthly", false); err != nil {
+		t.Fatal(err)
 	}
-	if out["transaction"].(map[string]any)["amount"] != "100.00" {
-		t.Errorf("numeric amount tx = %v", out)
+	if _, err := s.AddGoal("Trip", 200000, 10000, "2027-06-01", ""); err != nil {
+		t.Fatal(err)
 	}
-
-	// Invalid additions surface as tool errors (isError true), not protocol errors.
-	out, isErr = toolJSON(t, rpc, "add_transaction", map[string]any{"account": "Nope", "amount": "10"})
-	if !isErr || !strings.Contains(out["error_text"].(string), "no account named") {
-		t.Errorf("bad account result = %v isErr=%v", out, isErr)
+	due := time.Now().AddDate(0, 0, 5).Format("2006-01-02")
+	if _, err := s.AddBill(model.NewBill{
+		Name: "Internet", AccountID: acc.ID, CategoryID: &dining.ID, Amount: 5999,
+		Frequency: "monthly", NextDue: due,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	out, isErr = toolJSON(t, rpc, "add_transaction", map[string]any{"account": "Cash", "amount": "0"})
-	if !isErr {
-		t.Errorf("zero amount should be an error: %v", out)
-	}
-
-	// Overview and accounts.
-	overview, isErr := toolJSON(t, rpc, "get_overview", map[string]any{"month": "2027-03"})
-	if isErr {
-		t.Fatalf("overview error: %v", overview)
-	}
-	if overview["currency"] != "USD" || overview["income"] != "100.00" || overview["expenses"] != "12.50" || overview["net"] != "87.50" {
-		t.Errorf("overview = %v", overview)
-	}
-	accounts, isErr := toolJSON(t, rpc, "list_accounts", nil)
-	if isErr {
-		t.Fatalf("list_accounts error: %v", accounts)
-	}
-	accs := accounts["accounts"].([]any)
-	if len(accs) != 1 || accs[0].(map[string]any)["balance"] != "87.50" {
-		t.Errorf("accounts = %v", accounts)
-	}
-
-	// List/tag/search filters and get_transaction.
-	list, isErr := toolJSON(t, rpc, "list_transactions", map[string]any{"month": "2027-03", "tag": "work", "limit": 10})
-	if isErr {
-		t.Fatalf("list_transactions error: %v", list)
-	}
-	if int(list["count"].(float64)) != 1 {
-		t.Errorf("tag filter count = %v", list["count"])
-	}
-	list, _ = toolJSON(t, rpc, "list_transactions", map[string]any{"search": "Gift", "direction": "in"})
-	if int(list["count"].(float64)) != 1 {
-		t.Errorf("search count = %v", list["count"])
-	}
-	got, isErr := toolJSON(t, rpc, "get_transaction", map[string]any{"id": id})
-	if isErr || got["transaction"].(map[string]any)["description"] != "Coffee" {
-		t.Errorf("get_transaction = %v", got)
-	}
-
-	// Edit transaction.
-	edited, isErr := toolJSON(t, rpc, "edit_transaction", map[string]any{
-		"id": id, "amount": "15.75", "description": "Tea", "tags": []string{"drinks"},
-	})
-	if isErr {
-		t.Fatalf("edit_transaction error: %v", edited)
-	}
-	etx := edited["transaction"].(map[string]any)
-	if etx["amount"] != "15.75" || etx["description"] != "Tea" || len(etx["tags"].([]any)) != 1 {
-		t.Errorf("edited tx = %v", etx)
-	}
-	edited, isErr = toolJSON(t, rpc, "edit_transaction", map[string]any{"id": id, "category": ""})
-	if isErr || edited["transaction"].(map[string]any)["category"] != "" {
-		t.Errorf("clear category = %v", edited)
-	}
-
-	// Reports, categories, budgets, bills.
-	report, isErr := toolJSON(t, rpc, "get_report", map[string]any{"month": "2027-03", "trend_months": 3})
-	if isErr || report["expenses"] != "15.75" || len(report["trend"].([]any)) != 3 {
-		t.Errorf("report = %v isErr=%v", report, isErr)
-	}
-	cats, isErr := toolJSON(t, rpc, "list_categories", nil)
-	if isErr || len(cats["categories"].([]any)) == 0 {
-		t.Errorf("categories = %v", cats)
-	}
-	budgets, isErr := toolJSON(t, rpc, "list_budgets", map[string]any{"month": "2027-03"})
-	if isErr {
-		t.Errorf("budgets error: %v", budgets)
-	}
-	bills, isErr := toolJSON(t, rpc, "list_bills", map[string]any{"days": 30})
-	if isErr {
-		t.Errorf("bills error: %v", bills)
-	}
-
-	// Goals.
-	added, isErr := toolJSON(t, rpc, "add_goal", map[string]any{"name": "Trip", "target": "2000", "saved": "100", "due_date": "2027-06-01"})
-	if isErr {
-		t.Fatalf("add_goal error: %v", added)
-	}
-	goal := added["goal"].(map[string]any)
-	goals, _ := toolJSON(t, rpc, "list_goals", nil)
-	if len(goals["goals"].([]any)) != 1 {
-		t.Errorf("goals = %v", goals)
-	}
-	contrib, isErr := toolJSON(t, rpc, "contribute_goal", map[string]any{"id": goal["id"], "amount": "50"})
-	if isErr || contrib["goal"].(map[string]any)["saved"] != "150.00" {
-		t.Errorf("contribute_goal = %v", contrib)
-	}
-	contrib, isErr = toolJSON(t, rpc, "contribute_goal", map[string]any{"id": goal["id"], "amount": "-25"})
-	if isErr || contrib["goal"].(map[string]any)["saved"] != "125.00" {
-		t.Errorf("withdraw goal = %v", contrib)
-	}
-
-	// Friends: add via store then query summary/activity.
 	aliceID, err := s.AddPerson("Alice")
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +200,143 @@ func TestReadAndWriteTools(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	rpc := testRPC(t, s)
+
+	// Overview.
+	overview, isErr := toolJSON(t, rpc, "get_overview", map[string]any{"month": "2027-03"})
+	if isErr {
+		t.Fatalf("overview error: %v", overview)
+	}
+	if overview["currency"] != "USD" || overview["symbol"] != "$" {
+		t.Errorf("overview currency = %v %v", overview["currency"], overview["symbol"])
+	}
+	if overview["income"] != "100.00" || overview["expenses"] != "15.75" || overview["net"] != "84.25" {
+		t.Errorf("overview summary = income %v expenses %v net %v", overview["income"], overview["expenses"], overview["net"])
+	}
+	if overview["net_worth"] != "84.25" || overview["assets"] != "84.25" || overview["liabilities"] != "0.00" {
+		t.Errorf("overview net worth = net %v assets %v liabilities %v", overview["net_worth"], overview["assets"], overview["liabilities"])
+	}
+	if rate, _ := overview["savings_rate_pct"].(float64); rate != 84.2 && rate != 84.3 {
+		t.Errorf("savings_rate_pct = %v", overview["savings_rate_pct"])
+	}
+	if types := overview["top_expenses"].([]any); len(types) != 1 || types[0].(map[string]any)["category"] != "Dining" {
+		t.Errorf("top_expenses = %v", overview["top_expenses"])
+	}
+	if bills := overview["upcoming_bills"].([]any); len(bills) != 1 {
+		t.Errorf("overview upcoming_bills = %v", bills)
+	}
+	if friends := overview["friends"].(map[string]any); friends["owed_to_you"] != "50.00" {
+		t.Errorf("overview friends = %v", friends)
+	}
+	out, isErr := toolJSON(t, rpc, "get_overview", map[string]any{"month": "bad"})
+	if !isErr || !strings.Contains(out["error_text"].(string), "invalid month") {
+		t.Errorf("invalid overview month = %v", out)
+	}
+
+	// Accounts.
+	accounts, isErr := toolJSON(t, rpc, "list_accounts", nil)
+	if isErr {
+		t.Fatalf("list_accounts error: %v", accounts)
+	}
+	accs := accounts["accounts"].([]any)
+	if len(accs) != 1 || accs[0].(map[string]any)["balance"] != "84.25" || accs[0].(map[string]any)["name"] != "Cash" {
+		t.Errorf("accounts = %v", accounts)
+	}
+
+	// Transactions filtering and lookup.
+	list, isErr := toolJSON(t, rpc, "list_transactions", map[string]any{"month": "2027-03", "tag": "work", "limit": 10})
+	if isErr {
+		t.Fatalf("list_transactions error: %v", list)
+	}
+	if int(list["count"].(float64)) != 1 {
+		t.Errorf("tag filter count = %v", list["count"])
+	}
+	if tx := list["transactions"].([]any)[0].(map[string]any); tx["amount"] != "15.75" || tx["description"] != "Coffee" || tx["category"] != "Dining" {
+		t.Errorf("filtered tx = %v", tx)
+	}
+	tags := list["transactions"].([]any)[0].(map[string]any)["tags"].([]any)
+	if len(tags) != 2 || tags[0] != "trip" || tags[1] != "work" {
+		t.Errorf("tags = %v", tags)
+	}
+	list, _ = toolJSON(t, rpc, "list_transactions", map[string]any{"search": "Gift", "direction": "in"})
+	if int(list["count"].(float64)) != 1 {
+		t.Errorf("search count = %v", list["count"])
+	}
+	list, _ = toolJSON(t, rpc, "list_transactions", map[string]any{"account": "Cash", "category": "Dining", "from": "2027-03-01", "to": "2027-03-15"})
+	if int(list["count"].(float64)) != 1 {
+		t.Errorf("account/category/date filter count = %v", list["count"])
+	}
+	out, isErr = toolJSON(t, rpc, "list_transactions", map[string]any{"direction": "sideways"})
+	if !isErr {
+		t.Errorf("bad direction should fail: %v", out)
+	}
+	out, isErr = toolJSON(t, rpc, "list_transactions", map[string]any{"limit": 999})
+	if !isErr {
+		t.Errorf("large limit should fail: %v", out)
+	}
+	got, isErr := toolJSON(t, rpc, "get_transaction", map[string]any{"id": coffeeID})
+	if isErr || got["transaction"].(map[string]any)["description"] != "Coffee" || got["transaction"].(map[string]any)["notes"] != "with milk" {
+		t.Errorf("get_transaction = %v", got)
+	}
+	missing, isErr := toolJSON(t, rpc, "get_transaction", map[string]any{"id": 99999})
+	if !isErr || !strings.Contains(missing["error_text"].(string), "no transaction with id") {
+		t.Errorf("missing transaction = %v", missing)
+	}
+
+	// Report.
+	report, isErr := toolJSON(t, rpc, "get_report", map[string]any{"month": "2027-03", "trend_months": 3})
+	if isErr {
+		t.Fatalf("report error: %v", report)
+	}
+	if report["expenses"] != "15.75" || report["income"] != "100.00" || len(report["trend"].([]any)) != 3 {
+		t.Errorf("report = %v", report)
+	}
+	if len(report["expenses_by_category"].([]any)) != 1 || len(report["income_by_category"].([]any)) != 1 {
+		t.Errorf("report categories = %v / %v", report["expenses_by_category"], report["income_by_category"])
+	}
+
+	// Categories, budgets, goals, bills.
+	cats, isErr := toolJSON(t, rpc, "list_categories", nil)
+	if isErr || len(cats["categories"].([]any)) == 0 {
+		t.Errorf("categories = %v", cats)
+	}
+	budgets, isErr := toolJSON(t, rpc, "list_budgets", map[string]any{"month": "2027-03"})
+	if isErr {
+		t.Fatalf("budgets error: %v", budgets)
+	}
+	if bs := budgets["budgets"].([]any); len(bs) != 1 {
+		t.Errorf("budgets = %v", budgets)
+	} else {
+		b := bs[0].(map[string]any)
+		if b["category"] != "Dining" || b["spent"] != "15.75" || b["remaining"] != "84.25" || b["usage_pct"] != 15.8 {
+			t.Errorf("budget = %v", b)
+		}
+	}
+	goals, isErr := toolJSON(t, rpc, "list_goals", nil)
+	if isErr {
+		t.Fatalf("goals error: %v", goals)
+	}
+	if gs := goals["goals"].([]any); len(gs) != 1 {
+		t.Errorf("goals = %v", goals)
+	} else {
+		g := gs[0].(map[string]any)
+		if g["name"] != "Trip" || g["target"] != "2000.00" || g["saved"] != "100.00" || g["remaining"] != "1900.00" {
+			t.Errorf("goal = %v", g)
+		}
+	}
+	bills, isErr := toolJSON(t, rpc, "list_bills", map[string]any{"days": 30})
+	if isErr {
+		t.Fatalf("bills error: %v", bills)
+	}
+	if bs := bills["bills"].([]any); len(bs) != 1 || bs[0].(map[string]any)["name"] != "Internet" {
+		t.Errorf("bills = %v", bills)
+	}
+	allBills, _ := toolJSON(t, rpc, "list_bills", map[string]any{"all": true})
+	if len(allBills["bills"].([]any)) != 1 {
+		t.Errorf("all bills = %v", allBills)
+	}
+
+	// Friends summary and one person's activity.
 	friends, isErr := toolJSON(t, rpc, "get_friends", map[string]any{"name": "Alice"})
 	if isErr {
 		t.Fatalf("get_friends error: %v", friends)
@@ -304,51 +352,31 @@ func TestReadAndWriteTools(t *testing.T) {
 	if len(activity) != 1 || activity[0].(map[string]any)["label"] != "lent" {
 		t.Errorf("activity = %v", activity)
 	}
-
-	// Delete transaction.
-	del, isErr := toolJSON(t, rpc, "delete_transaction", map[string]any{"id": id})
-	if isErr || del["deleted"] != true {
-		t.Errorf("delete_transaction = %v", del)
-	}
-	missing, isErr := toolJSON(t, rpc, "get_transaction", map[string]any{"id": id})
-	if !isErr || !strings.Contains(missing["error_text"].(string), "no transaction with id") {
-		t.Errorf("deleted get_transaction = %v", missing)
+	noFriend, isErr := toolJSON(t, rpc, "get_friends", map[string]any{"name": "Nobody"})
+	if !isErr || !strings.Contains(noFriend["error_text"].(string), "no friend named") {
+		t.Errorf("missing friend = %v", noFriend)
 	}
 }
 
-func TestStdioServeAndHTTPHandler(t *testing.T) {
+func TestHTTPHandler(t *testing.T) {
 	s := testStore(t)
-	rpc := testRPC(t, s, false)
-	input := strings.Join([]string{
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
-		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_categories","arguments":{}}}`,
-	}, "\n") + "\n"
-	var out bytes.Buffer
-	if err := rpc.Serve(context.Background(), strings.NewReader(input), &out); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("stdio output lines = %d (%q), want 2", len(lines), out.String())
-	}
-	for _, line := range lines {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(line), &m); err != nil {
-			t.Errorf("invalid stdio response %q: %v", line, err)
-		}
-		if m["jsonrpc"] != "2.0" {
-			t.Errorf("stdio response missing jsonrpc: %v", m)
-		}
-	}
-
-	// HTTP handler accepts POST and rejects GET.
+	rpc := testRPC(t, s)
 	handler := rpc.HTTPHandler()
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"protocolVersion":"2025-06-18"`) {
+		t.Errorf("POST initialize = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("content type = %q", rec.Header().Get("Content-Type"))
+	}
+	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"result":{}`) {
-		t.Errorf("POST /mcp = %d %s", rec.Code, rec.Body.String())
+		t.Errorf("POST ping = %d %s", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/mcp", nil)
 	rec = httptest.NewRecorder()
@@ -356,7 +384,7 @@ func TestStdioServeAndHTTPHandler(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /mcp = %d, want 405", rec.Code)
 	}
-	// Notification over HTTP returns 202 with empty body.
+	// Notification returns 202 with an empty body.
 	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

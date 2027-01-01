@@ -1,5 +1,5 @@
-// Package mcp implements a Model Context Protocol server exposing finmgmt
-// data and tools over stdio and Streamable HTTP.
+// Package mcp implements the read-only Model Context Protocol endpoint hosted
+// by the finmgmt web server.
 package mcp
 
 import (
@@ -34,20 +34,15 @@ type Tool struct {
 
 // Registry holds the available tools.
 type Registry struct {
-	query    QueryFunc
-	readOnly bool
-	tools    []Tool
-	byName   map[string]Tool
+	query  QueryFunc
+	tools  []Tool
+	byName map[string]Tool
 }
 
-// NewRegistry builds the finmgmt tool set. When readOnly is true, mutating
-// tools are omitted (used by the hosted HTTP endpoint).
-func NewRegistry(query QueryFunc, readOnly bool) *Registry {
-	r := &Registry{query: query, readOnly: readOnly, byName: map[string]Tool{}}
+// NewRegistry builds the read-only finmgmt tool set.
+func NewRegistry(query QueryFunc) *Registry {
+	r := &Registry{query: query, byName: map[string]Tool{}}
 	r.registerReadTools()
-	if !readOnly {
-		r.registerWriteTools()
-	}
 	return r
 }
 
@@ -108,16 +103,6 @@ func objectSchema(props map[string]any, required ...string) map[string]any {
 
 func stringProp(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
-}
-
-func amountProp(desc string) map[string]any {
-	return map[string]any{
-		"description": desc,
-		"oneOf": []any{
-			map[string]any{"type": "string"},
-			map[string]any{"type": "number"},
-		},
-	}
 }
 
 func integerProp(desc string) map[string]any {

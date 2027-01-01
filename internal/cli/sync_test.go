@@ -181,12 +181,15 @@ func TestServeValidationAndHelp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantContains(t, out, "finmgmt sync", "finmgmt serve", "finmgmt mcp")
+	wantContains(t, out, "finmgmt sync", "finmgmt serve")
 	out, err = run(t, "completion", "bash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantContains(t, out, "sync", "serve", "mcp")
-	_, err = run(t, "mcp", "extra")
-	wantErr(t, err, "unexpected arguments")
+	wantContains(t, out, "sync", "serve")
+	if strings.Contains(out, " mcp ") {
+		t.Error("local mcp command should not be listed")
+	}
+	_, err = run(t, "mcp")
+	wantErr(t, err, "unknown command")
 }

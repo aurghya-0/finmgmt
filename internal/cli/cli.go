@@ -66,8 +66,6 @@ func Run(args []string) error {
 		return cmdSync(args[1:])
 	case "serve", "server":
 		return cmdServe(args[1:])
-	case "mcp":
-		return cmdMCP(args[1:])
 	case "export":
 		return cmdExport(args[1:])
 	case "report":
@@ -251,8 +249,7 @@ Usage:
   finmgmt sync [status|push [-force]|pull [-force]|now|clear]
                                    sync the local database with a hosted server
   finmgmt serve [-addr 127.0.0.1:8787] [-db server.db] [-token TOKEN]
-                                   host the web dashboard, sync API and hosted MCP
-  finmgmt mcp [-read-only]         run an MCP server on stdio for local tools
+                                   host the web dashboard, sync API and MCP at /mcp
   finmgmt category add|list|rm ...
   finmgmt bill add|list|edit|pay|due|post-due|toggle ...   (alias: recurring)
   finmgmt bill add -name Salary -amount 3200 -due 2027-01-01 -in -freq monthly

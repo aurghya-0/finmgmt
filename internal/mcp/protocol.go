@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -29,17 +28,14 @@ type RPC struct {
 	Instructions string
 }
 
-// NewRPC builds an MCP server around a tool registry.
-func NewRPC(query QueryFunc, readOnly bool, version string) *RPC {
-	instructions := "Tools for querying and managing the user's finmgmt personal finances. Monetary values are decimal strings in major units; see the currency field."
-	if readOnly {
-		instructions = "Read-only tools for the user's synced finmgmt personal finances. Monetary values are decimal strings in major units; see the currency field."
-	}
+// NewRPC builds the hosted MCP server around its read-only tool registry.
+func NewRPC(query QueryFunc, version string) *RPC {
+	instructions := "Read-only tools for the user's synced finmgmt personal finances. Monetary values are decimal strings in major units; see the currency field."
 	if strings.TrimSpace(version) == "" {
 		version = "dev"
 	}
 	return &RPC{
-		Registry:     NewRegistry(query, readOnly),
+		Registry:     NewRegistry(query),
 		Name:         "finmgmt",
 		Version:      version,
 		Instructions: instructions,
@@ -201,33 +197,4 @@ func (r *RPC) HTTPHandler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(resp)
 	})
-}
-
-// Serve runs a newline-delimited stdio MCP session until EOF or context
-// cancellation.
-func (r *RPC) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		resp, hasResp := r.Handle(ctx, line)
-		if !hasResp {
-			continue
-		}
-		if _, err := out.Write(append(resp, '\n')); err != nil {
-			return err
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return nil
 }

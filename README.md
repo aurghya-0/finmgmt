@@ -54,7 +54,7 @@
 
 - **Self-hosted sync**: push your SQLite database to a VPS, with automatic background pushes and a sync status badge in the TUI bottom bar
 - **Read-only web dashboard**: browse net worth, accounts, transactions, budgets, goals, bills and friends from any browser
-- **MCP server**: `finmgmt mcp` exposes your local finances to AI tools over stdio (read and write); the hosted server exposes read-only tools at `/mcp`
+- **MCP endpoint**: the hosted web server exposes read-only MCP tools at `/mcp` so AI clients can query your synced finances
 
 ## Screenshots
 
@@ -200,7 +200,6 @@ finmgmt sync pull [-force]
 finmgmt sync now
 finmgmt sync clear
 finmgmt serve [-addr 127.0.0.1:8787] [-db server.db] [-token TOKEN]
-finmgmt mcp [-read-only]
 
 finmgmt tag add -name work
 finmgmt tag list
@@ -358,25 +357,12 @@ The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with a 
 
 **MCP**
 
-`finmgmt mcp` runs a local stdio MCP server against your local database with read and write tools. Add it to Claude Desktop, Cursor or any MCP client:
+The web server hosts the MCP endpoint — there is no separate local MCP process. `finmgmt serve` exposes Streamable HTTP MCP at `https://finance.example.com/mcp` (Bearer token required), backed by the synced database mirror. It is **read-only**:
 
 ```json
 {
   "mcpServers": {
     "finmgmt": {
-      "command": "/path/to/finmgmt",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-The hosted server also exposes Streamable HTTP MCP at `https://finance.example.com/mcp` (Bearer token required). It is **read-only** and mirrors the synced database:
-
-```json
-{
-  "mcpServers": {
-    "finmgmt-remote": {
       "type": "http",
       "url": "https://finance.example.com/mcp",
       "headers": { "Authorization": "Bearer YOUR_TOKEN" }
@@ -385,7 +371,7 @@ The hosted server also exposes Streamable HTTP MCP at `https://finance.example.c
 }
 ```
 
-Tools: `get_overview`, `list_accounts`, `list_transactions`, `get_transaction`, `list_categories`, `get_report`, `list_budgets`, `list_goals`, `list_bills`, `get_friends`. Local stdio additionally offers `add_transaction`, `edit_transaction`, `delete_transaction`, `add_goal` and `contribute_goal` (use `finmgmt mcp -read-only` to hide them). Monetary values in MCP results are decimal strings in major units; summaries include the `currency` code and `symbol`.
+Tools: `get_overview`, `list_accounts`, `list_transactions`, `get_transaction`, `list_categories`, `get_report`, `list_budgets`, `list_goals`, `list_bills`, `get_friends`. Monetary values in MCP results are decimal strings in major units; summaries include the `currency` code and `symbol`. Writes still happen in the CLI/TUI; pushed snapshots update both the web dashboard and MCP results.
 
 ## Settings
 
@@ -419,7 +405,7 @@ internal/
   db/         SQLite opening and schema migrations
   model/      shared data types
   money/      cents parsing, arithmetic and formatting
-  mcp/        MCP JSON-RPC server, tools and stdio/HTTP transports
+  mcp/        MCP tool registry and Streamable HTTP handler used by the web server
   pdfreport/  monthly PDF report rendering
   server/     self-hosted sync API, web dashboard and hosted MCP
   store/      all database queries
