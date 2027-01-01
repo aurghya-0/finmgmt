@@ -156,7 +156,7 @@ func TestThemeSetting(t *testing.T) {
 	t.Cleanup(func() { applyTheme(themeDefault) })
 
 	// Settings rows: currency, default_account, theme, backup...
-	a = send(t, a, "8", "down", "down", "enter", "right", "enter")
+	a = send(t, a, "9", "down", "down", "enter", "right", "enter")
 	if a.form != nil {
 		t.Fatalf("theme form should close, error: %q", a.form.err)
 	}

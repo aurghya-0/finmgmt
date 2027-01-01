@@ -197,7 +197,7 @@ func TestSettingsTagsAndSavedFiltersManagers(t *testing.T) {
 	}
 
 	// Settings rows: currency(0), default(1), theme(2), rules(3), tags(4).
-	a = send(t, a, "8", "down", "down", "down", "down", "enter")
+	a = send(t, a, "9", "down", "down", "down", "down", "enter")
 	if !a.settings.tagsMode {
 		t.Fatal("tags manager did not open")
 	}

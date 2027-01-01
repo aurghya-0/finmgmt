@@ -21,6 +21,9 @@ func TestParse(t *testing.T) {
 		{"100/4", 2500, true},
 		{"(1+2)*3", 900, true},
 		{"2*(3.25-1)", 450, true},
+		{"1200*18%", 21600, true},
+		{"1200+18%", 141600, true},
+		{"1200/3", 40000, true},
 		{"", 0, false},
 		{"abc", 0, false},
 		{"1.2.3", 0, false},
@@ -80,7 +83,7 @@ func TestKnown(t *testing.T) {
 }
 
 func FuzzParse(f *testing.F) {
-	for _, s := range []string{"12.50", "1,234.56", "$99.99", "12+4.50", "(1+2)*3", "-5", "1/0", "", "abc", "."} {
+	for _, s := range []string{"12.50", "1,234.56", "$99.99", "12+4.50", "(1+2)*3", "-5", "1/0", "", "abc", ".", "18%"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {

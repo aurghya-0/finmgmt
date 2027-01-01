@@ -116,6 +116,23 @@ func (m *transactionsModel) update(msg tea.KeyMsg, h int) updateResult {
 			}
 			return updateResult{form: m.editForm()}
 		}
+	case "S":
+		if len(m.txs) == 0 {
+			return updateResult{status: "No transactions to split", isErr: true}
+		}
+		tx := m.txs[m.cursor]
+		switch {
+		case tx.TransferGroup != "":
+			return updateResult{status: "Transfers cannot be split among friends", isErr: true}
+		case tx.Direction != "out":
+			return updateResult{status: "Only outgoing transactions can be split", isErr: true}
+		case tx.Currency != "" && tx.Currency != m.store.DisplayCurrency():
+			return updateResult{status: fmt.Sprintf("Splitting requires an account in %s", m.store.DisplayCurrency()), isErr: true}
+		}
+		if se, err := m.store.SharedExpenseByTransactionID(tx.ID); err == nil {
+			return updateResult{status: fmt.Sprintf("Transaction #%d is already split (#%d)", tx.ID, se.ID), isErr: true}
+		}
+		return updateResult{form: newSplitFormForTx(m.store, tx, "")}
 	case "t":
 		if len(m.store.AccountNames()) < 2 {
 			return updateResult{status: "Transfers need at least two accounts", isErr: true}
@@ -673,10 +690,14 @@ func (m *transactionsModel) importForm() *formModel {
 
 func (m *transactionsModel) deleteForm() *formModel {
 	t := m.txs[m.cursor]
+	sharedSplit, _ := m.store.SharedExpenseByTransactionID(t.ID)
 	title := fmt.Sprintf("Delete transaction #%d · %s · %s?",
 		t.ID, t.Date, money.Signed(t.Amount, t.Direction, m.sym))
 	if t.TransferGroup != "" {
 		title += " Both sides of the transfer will be removed."
+	}
+	if sharedSplit != nil {
+		title += " Its friend split will also be removed."
 	}
 	f := newConfirm(title, func() (string, error) {
 		if err := m.store.DeleteTransaction(t.ID); err != nil {
@@ -686,12 +707,20 @@ func (m *transactionsModel) deleteForm() *formModel {
 	})
 	if t.TransferGroup == "" {
 		f.undo = func() (string, error) {
-			if _, err := m.store.AddTransaction(model.NewTransaction{
+			newID, err := m.store.AddTransaction(model.NewTransaction{
 				AccountID: t.AccountID, CategoryID: t.CategoryID, BillID: t.BillID,
 				Amount: t.Amount, Direction: t.Direction, Description: t.Description,
 				Date: t.Date, Notes: t.Notes, Splits: t.Splits, Tags: t.Tags,
-			}); err != nil {
+			})
+			if err != nil {
 				return "", err
+			}
+			if sharedSplit != nil {
+				restored := *sharedSplit
+				restored.TransactionID = newID
+				if _, err := m.store.RestoreSharedExpense(restored); err != nil {
+					return "", err
+				}
 			}
 			return "Transaction restored", nil
 		}

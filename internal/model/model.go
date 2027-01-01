@@ -213,3 +213,136 @@ type MonthPoint struct {
 	Month string // YYYY-MM
 	Worth int64
 }
+
+// MeName is the display name used for the user in shared-expense splits.
+const MeName = "Me"
+
+// Person is a saved friend or contact in the split-expense and loan ledger.
+type Person struct {
+	ID   int64
+	Name string
+}
+
+// Share is one participant's portion of a shared expense. PersonID is nil for
+// the user ("Me").
+type Share struct {
+	PersonID *int64
+	Name     string
+	Amount   int64
+}
+
+// SharedExpense is a bill paid by the user or a friend and shared among
+// participants.
+type SharedExpense struct {
+	ID            int64
+	TransactionID int64 // 0 for legacy splits not attached to a transaction
+	Description   string
+	Date          string
+	Amount        int64
+	PayerID       *int64 // nil means the user ("Me")
+	PayerName     string
+	Notes         string
+	Shares        []Share
+}
+
+// ShareInput is an explicit participant amount. Name may be "Me" for the user;
+// other names are saved automatically if they are new.
+type ShareInput struct {
+	Name   string
+	Amount int64
+}
+
+// NewSharedExpense is the input for creating a shared expense. Either With
+// (even split, optionally including the user) or Shares (explicit amounts) is
+// used. Payer is empty or "Me" for the user, otherwise a friend's name.
+type NewSharedExpense struct {
+	TransactionID int64 // required: the outgoing transaction being split
+	Description   string
+	Date          string
+	Amount        int64
+	Payer         string
+	With          []string
+	IncludeMe     bool
+	Shares        []ShareInput
+	Notes         string
+}
+
+// LedgerEntry kinds, from the user's point of view.
+const (
+	LedgerLend     = "lend"      // user lent money to the person (they owe more)
+	LedgerBorrow   = "borrow"    // user borrowed from the person (user owes more)
+	LedgerRepayIn  = "repay_in"  // person paid the user back
+	LedgerRepayOut = "repay_out" // user paid the person back
+)
+
+// LedgerEntry is a loan, borrowing or repayment between the user and one
+// person.
+type LedgerEntry struct {
+	ID            int64
+	PersonID      int64
+	PersonName    string
+	Date          string
+	Kind          string // lend, borrow, repay_in, repay_out
+	Amount        int64
+	Description   string
+	TransactionID int64 // linked account transaction for settlements; 0 otherwise
+}
+
+// NewLedgerEntry is the input for adding a ledger entry. Person is saved
+// automatically if missing.
+type NewLedgerEntry struct {
+	Person      string
+	Kind        string
+	Amount      int64
+	Date        string
+	Description string
+}
+
+// FriendBalance is a saved person together with their net balance relative to
+// the user: positive means the person owes the user, negative means the user
+// owes the person.
+type FriendBalance struct {
+	Person
+	Balance int64
+}
+
+// FriendsSummary aggregates every person's balance relative to the user.
+type FriendsSummary struct {
+	People     []FriendBalance
+	Receivable int64 // sum of positive balances (owed to you)
+	Payable    int64 // sum of negative balances as a positive amount (you owe)
+}
+
+// Net is the net amount owed to the user (receivable minus payable).
+func (f FriendsSummary) Net() int64 { return f.Receivable - f.Payable }
+
+// FriendActivity is one event affecting a person's balance. Amount is the
+// signed change to what they owe the user: positive means they owe you more,
+// negative means you owe them more. RefID identifies the shared expense
+// (Kind "split") or ledger entry that produced the event.
+type FriendActivity struct {
+	Date        string
+	Kind        string // split, lend, borrow, repay_in, repay_out
+	Description string
+	Amount      int64
+	RefID       int64
+}
+
+// LedgerKindLabel returns a short human label for a ledger entry or friend
+// activity kind.
+func LedgerKindLabel(kind string) string {
+	switch kind {
+	case LedgerLend:
+		return "lent"
+	case LedgerBorrow:
+		return "borrowed"
+	case LedgerRepayIn:
+		return "they paid"
+	case LedgerRepayOut:
+		return "you paid"
+	case "split":
+		return "split"
+	default:
+		return kind
+	}
+}

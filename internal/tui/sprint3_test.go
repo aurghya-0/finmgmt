@@ -80,7 +80,7 @@ func TestUndoBillDirectionEdit(t *testing.T) {
 func TestRulesManagerInSettings(t *testing.T) {
 	a := testApp(t)
 	// Settings rows: currency, default_account, theme, rules, backup, ...
-	a = send(t, a, "8", "down", "down", "down", "enter")
+	a = send(t, a, "9", "down", "down", "down", "enter")
 	out := a.View()
 	if !strings.Contains(out, "Import rules") || !strings.Contains(out, "No import rules") {
 		t.Fatalf("rules manager did not open:\n%s", out)
@@ -129,7 +129,7 @@ func TestRulesManagerInSettings(t *testing.T) {
 
 func TestInvalidRuleFormShowsInlineError(t *testing.T) {
 	a := testApp(t)
-	a = send(t, a, "8", "down", "down", "down", "enter", "n", "tab", "tab", "tab", "tab", "ctrl+u", "abc", "enter")
+	a = send(t, a, "9", "down", "down", "down", "enter", "n", "tab", "tab", "tab", "tab", "ctrl+u", "abc", "enter")
 	if a.form == nil {
 		t.Fatal("form closed despite bad priority")
 	}

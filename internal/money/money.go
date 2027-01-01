@@ -4,10 +4,12 @@ package money
 
 import (
 	"fmt"
-	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/aurghya-0/finmgmt/internal/calc"
 )
 
 var symbols = map[string]string{
@@ -63,133 +65,19 @@ func Parse(s string) (int64, error) {
 	return Eval(s)
 }
 
-// Eval evaluates a small arithmetic expression in major units
-// (+, -, *, / and parentheses) and returns the rounded result in cents.
+// Eval evaluates an arithmetic expression in major units (+, -, *, /,
+// parentheses and percentages) and returns the rounded result in cents.
 func Eval(s string) (int64, error) {
-	p := &exprParser{src: []rune(s)}
-	v, err := p.expr()
+	r, err := calc.Eval(nil, s)
 	if err != nil {
 		return 0, fmt.Errorf("invalid amount %q", s)
 	}
-	if p.peek() != 0 {
+	cents := new(big.Rat).Mul(r, big.NewRat(100, 1))
+	v, ok := calc.RoundInt64(cents)
+	if !ok {
 		return 0, fmt.Errorf("invalid amount %q", s)
 	}
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, fmt.Errorf("invalid amount %q", s)
-	}
-	return int64(math.Round(v * 100)), nil
-}
-
-type exprParser struct {
-	src []rune
-	pos int
-}
-
-func (p *exprParser) skipSpace() {
-	for p.pos < len(p.src) && (p.src[p.pos] == ' ' || p.src[p.pos] == '\t') {
-		p.pos++
-	}
-}
-
-// peek returns the next non-space rune, or 0 at the end.
-func (p *exprParser) peek() rune {
-	p.skipSpace()
-	if p.pos >= len(p.src) {
-		return 0
-	}
-	return p.src[p.pos]
-}
-
-func (p *exprParser) expr() (float64, error) {
-	v, err := p.term()
-	if err != nil {
-		return 0, err
-	}
-	for {
-		switch p.peek() {
-		case '+':
-			p.pos++
-			t, err := p.term()
-			if err != nil {
-				return 0, err
-			}
-			v += t
-		case '-':
-			p.pos++
-			t, err := p.term()
-			if err != nil {
-				return 0, err
-			}
-			v -= t
-		default:
-			return v, nil
-		}
-	}
-}
-
-func (p *exprParser) term() (float64, error) {
-	v, err := p.factor()
-	if err != nil {
-		return 0, err
-	}
-	for {
-		switch p.peek() {
-		case '*':
-			p.pos++
-			f, err := p.factor()
-			if err != nil {
-				return 0, err
-			}
-			v *= f
-		case '/':
-			p.pos++
-			f, err := p.factor()
-			if err != nil {
-				return 0, err
-			}
-			if f == 0 {
-				return 0, fmt.Errorf("division by zero")
-			}
-			v /= f
-		default:
-			return v, nil
-		}
-	}
-}
-
-func (p *exprParser) factor() (float64, error) {
-	c := p.peek()
-	switch {
-	case c == '-':
-		p.pos++
-		v, err := p.factor()
-		return -v, err
-	case c == '+':
-		p.pos++
-		return p.factor()
-	case c == '(':
-		p.pos++
-		v, err := p.expr()
-		if err != nil {
-			return 0, err
-		}
-		if p.peek() != ')' {
-			return 0, fmt.Errorf("missing closing parenthesis")
-		}
-		p.pos++
-		return v, nil
-	case c >= '0' && c <= '9' || c == '.':
-		start := p.pos
-		for p.pos < len(p.src) && (p.src[p.pos] >= '0' && p.src[p.pos] <= '9' || p.src[p.pos] == '.') {
-			p.pos++
-		}
-		return strconv.ParseFloat(string(p.src[start:p.pos]), 64)
-	default:
-		if p.pos >= len(p.src) {
-			return 0, fmt.Errorf("unexpected end of expression")
-		}
-		return 0, fmt.Errorf("unexpected %q", p.src[p.pos])
-	}
+	return v, nil
 }
 
 // Format renders cents as e.g. "$1,234.56".

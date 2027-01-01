@@ -76,7 +76,7 @@ func send(t *testing.T, a App, keys ...string) App {
 
 func TestScreensRender(t *testing.T) {
 	a := testApp(t)
-	for _, k := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "tab", "tab"} {
+	for _, k := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "tab", "tab"} {
 		a = send(t, a, k)
 		out := a.View()
 		if out == "" || !strings.Contains(out, "finmgmt") {
@@ -243,7 +243,7 @@ func TestGoalAndContribution(t *testing.T) {
 func TestCurrencySetting(t *testing.T) {
 	a := testApp(t)
 	before := a.store.Currency()
-	a = send(t, a, "8", "enter", "right", "enter")
+	a = send(t, a, "9", "enter", "right", "enter")
 	if a.form != nil {
 		t.Fatalf("form should close after submit, error: %q", a.form.err)
 	}
@@ -266,7 +266,7 @@ func TestDefaultAccountSetting(t *testing.T) {
 	}
 	a.settings.refresh()
 	// Options: (auto), Cash, Checking. Move to Checking and save.
-	a = send(t, a, "8", "down", "enter", "right", "right", "enter")
+	a = send(t, a, "9", "down", "enter", "right", "right", "enter")
 	if a.form != nil {
 		t.Fatalf("form should close after submit, error: %q", a.form.err)
 	}

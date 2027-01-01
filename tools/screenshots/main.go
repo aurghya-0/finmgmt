@@ -73,6 +73,7 @@ func run() error {
 		{"bills", []string{"4"}},
 		{"reports", []string{"5"}},
 		{"budgets", []string{"6"}},
+		{"friends", []string{"8"}},
 		{"new-transaction", []string{"2", "n"}},
 	}
 
@@ -146,13 +147,16 @@ func seedSample(s *store.Store, now time.Time) error {
 		{creditID, cat("Health"), 23_80, "out", "Pharmacy", day(19)},
 		{checkingID, cat("Groceries"), 86_20, "out", "Groceries", day(20)},
 	}
+	txIDs := map[string]int64{}
 	for _, e := range entries {
-		if _, err := s.AddTransaction(model.NewTransaction{
+		id, err := s.AddTransaction(model.NewTransaction{
 			AccountID: e.account, CategoryID: e.cat, Amount: e.amount,
 			Direction: e.dir, Description: e.desc, Date: e.date,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		txIDs[e.desc] = id
 	}
 	if _, err := s.AddTransfer(checkingID, savingsID, 500_00, day(16), "Monthly savings"); err != nil {
 		return err
@@ -186,6 +190,22 @@ func seedSample(s *store.Store, now time.Time) error {
 		return err
 	}
 	if _, err := s.AddGoal("Emergency fund", 5000_00, 3200_00, "", ""); err != nil {
+		return err
+	}
+	if _, err := s.AddSharedExpense(model.NewSharedExpense{
+		TransactionID: txIDs["Dinner out"],
+		With:          []string{"Alice", "Ben", "Cara"}, IncludeMe: true,
+	}); err != nil {
+		return err
+	}
+	if _, err := s.AddSharedExpense(model.NewSharedExpense{
+		TransactionID: txIDs["Coffee"], With: []string{"Ben"}, IncludeMe: true,
+	}); err != nil {
+		return err
+	}
+	if _, err := s.AddLedgerEntry(model.NewLedgerEntry{
+		Person: "Alice", Kind: model.LedgerLend, Amount: 50_00, Date: day(9), Description: "Concert ticket",
+	}); err != nil {
 		return err
 	}
 	return nil

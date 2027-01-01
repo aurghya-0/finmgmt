@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1624,4 +1625,338 @@ func TestMultiCurrencyCommands(t *testing.T) {
 	wantErr(t, err, "unknown fx subcommand")
 	_, err = run(t, "account", "add", "-name", "Bad", "-currency", "XYZ")
 	wantErr(t, err, "unknown currency")
+}
+
+func TestFriendsAndSplitsCommands(t *testing.T) {
+	initCLI(t)
+
+	out, err := run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "No friends yet")
+
+	out, err = run(t, "friend", "add", "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Added friend "Alice" (#1)`)
+	_, err = run(t, "friend", "add", "alice")
+	wantErr(t, err, "already exists")
+	_, err = run(t, "friend", "add")
+	wantErr(t, err, "name is required")
+
+	// Splits are attached to an existing outgoing transaction.
+	out, err = run(t, "add", "-amount", "36", "-desc", "Pizza", "-account", "Cash", "-date", "2027-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added transaction #1")
+	out, err = run(t, "split", "add", "-tx", "1", "-with", "Alice,Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, `Added split #1 on transaction #1 "Pizza" $36.00:`,
+		"Me $12.00", "Alice $12.00", "Bob $12.00")
+
+	out, err = run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Alice", "Bob", "+$12.00", "owes you",
+		"Owed to you: $24.00 · You owe: $0.00 · Net: +$24.00")
+
+	out, err = run(t, "split", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "ID", "TX", "DATE", "DESCRIPTION", "AMOUNT", "PAID BY", "SHARES",
+		"#1", "Pizza", "$36.00", "Me $12.00, Alice $12.00, Bob $12.00")
+
+	out, err = run(t, "split", "show", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Split #1: Pizza", "Transaction #1", "Date    ", "Amount  $36.00",
+		"Paid by Me", "Shares", "Me           $12.00", "Alice        $12.00", "Bob          $12.00")
+
+	// Rounding remainder goes to Me first; -no-me pays for friends only;
+	// custom shares must add up to the transaction amount.
+	for _, spec := range []struct{ amount, desc string }{
+		{"10", "Coffee"}, {"18", "Snacks"}, {"50", "Dinner"},
+	} {
+		if _, err := run(t, "add", "-amount", spec.amount, "-desc", spec.desc, "-account", "Cash", "-date", "2027-01-02"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err = run(t, "split", "add", "-tx", "2", "-with", "Alice,Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Me $3.34, Alice $3.33, Bob $3.33")
+	out, err = run(t, "split", "add", "-tx", "3", "-with", "Alice,Bob", "-no-me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Alice $9.00, Bob $9.00")
+	out, err = run(t, "split", "add", "-tx", "4", "-shares", "Me=20,Alice=30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Me $20.00, Alice $30.00")
+
+	out, err = run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Alice: 12 + 3.33 + 9 + 30 = 54.33; Bob: 12 + 3.33 + 9 = 24.33.
+	wantContains(t, out, "+$54.33", "+$24.33",
+		"Owed to you: $78.66 · You owe: $0.00 · Net: +$78.66")
+
+	out, err = run(t, "friend", "show", "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Alice owes you $54.33", "DATE", "TYPE", "DESCRIPTION", "CHANGE",
+		"split", "Pizza", "+$12.00", "Dinner", "+$30.00")
+
+	// Lending and borrowing.
+	out, err = run(t, "lend", "Alice", "-amount", "50", "-desc", "Concert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Lent $50.00 to Alice (#1)")
+	out, err = run(t, "borrow", "Bob", "-amount", "30", "-desc", "Fuel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Borrowed $30.00 from Bob (#2)")
+
+	out, err = run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "+$104.33", "-$5.67", "owes you", "you owe",
+		"Owed to you: $104.33 · You owe: $5.67 · Net: +$98.66")
+
+	out, err = run(t, "friend", "show", "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Alice owes you $104.33", "lent", "Concert", "+$50.00")
+
+	// Settle auto-chooses direction and adds an account transaction.
+	out, err = run(t, "settle", "Alice", "-amount", "40", "-desc", "Payback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Recorded payment from Alice: $40.00", "transaction #", "in Cash")
+	out, err = run(t, "settle", "Bob", "-amount", "5.67")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Recorded payment to Bob: $5.67", "transaction #", "in Cash")
+	_, err = run(t, "settle", "Bob", "-amount", "5")
+	wantErr(t, err, "no outstanding balance")
+	out, err = run(t, "settle", "Bob", "-amount", "5", "-direction", "in", "-account", "Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Recorded payment from Bob: $5.00")
+
+	// Verify the settlement transactions landed in the account ledger.
+	s := openTestStore(t)
+	txs, err := s.Transactions(store.TransactionFilter{Search: "Payback"})
+	if err != nil || len(txs) != 1 || txs[0].Direction != "in" || txs[0].Amount != 40_00 ||
+		txs[0].AccountName != "Cash" || txs[0].Description != "Payback" {
+		t.Errorf("Payback transaction = %+v (err=%v)", txs, err)
+	}
+	txs, err = s.Transactions(store.TransactionFilter{Search: "Settlement to Bob"})
+	if err != nil || len(txs) != 1 || txs[0].Direction != "out" || txs[0].Amount != 5_67 {
+		t.Errorf("settlement to Bob transaction = %+v (err=%v)", txs, err)
+	}
+
+	out, err = run(t, "friend", "show", "Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "you owe Bob $5.00", "borrowed", "-$30.00",
+		"you paid", "+$5.67", "they paid", "-$5.00")
+	out, err = run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Alice", "+$64.33", "Bob", "-$5.00", "you owe",
+		"Owed to you: $64.33 · You owe: $5.00 · Net: +$59.33")
+
+	// Explicit "out" settles Bob back to zero.
+	out, err = run(t, "settle", "Bob", "-amount", "5", "-direction", "out", "-desc", "Paid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Recorded payment to Bob: $5.00")
+	out, err = run(t, "friend", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Bob", "$0.00", "settled",
+		"Owed to you: $64.33 · You owe: $0.00 · Net: +$64.33")
+
+	// A split transaction cannot be edited in its amount; settlement
+	// transactions cannot be edited at all.
+	_, err = run(t, "edit", "1", "-amount", "40")
+	wantErr(t, err, "split with friends")
+	_, err = run(t, "edit", "1", "-desc", "Team pizza", "-date", "2027-01-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx1, err := openTestStore(t).TransactionByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx1.Description != "Team pizza" || tx1.Date != "2027-01-03" {
+		t.Errorf("edited transaction = %+v", tx1)
+	}
+	var settlementTx int64
+	if err := openTestStore(t).DB.QueryRow(`SELECT transaction_id FROM person_ledger WHERE kind = 'repay_in' AND description = 'Payback'`).Scan(&settlementTx); err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(t, "edit", strconv.FormatInt(settlementTx, 10), "-desc", "Nope")
+	wantErr(t, err, "friend settlement")
+
+	// Validation and removal.
+	_, err = run(t, "split", "add", "-with", "Alice")
+	wantErr(t, err, "-tx transaction id is required")
+	_, err = run(t, "split", "add", "-tx", "abc", "-with", "Alice")
+	wantErr(t, err, "invalid transaction id")
+	_, err = run(t, "split", "add", "Pizza", "-tx", "1", "-with", "Alice")
+	wantErr(t, err, "attached to a transaction")
+	_, err = run(t, "split", "add", "-tx", "1", "-with", "Alice")
+	wantErr(t, err, "already split")
+	_, err = run(t, "split", "add", "-tx", "999", "-with", "Alice")
+	wantErr(t, err, "transaction #999 not found")
+	_, err = run(t, "split", "add", "-tx", "1")
+	wantErr(t, err, "-with names")
+	_, err = run(t, "split", "add", "-tx", "1", "-with", "Alice", "-shares", "Alice=36")
+	wantErr(t, err, "not both")
+	// Incoming transactions cannot be split.
+	out, err = run(t, "add", "-amount", "5", "-desc", "Refund", "-account", "Cash", "-in", "-date", "2027-01-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Added transaction #")
+	refundTxs, err := openTestStore(t).Transactions(store.TransactionFilter{Search: "Refund"})
+	if err != nil || len(refundTxs) != 1 {
+		t.Fatalf("Refund tx = %+v, %v", refundTxs, err)
+	}
+	_, err = run(t, "split", "add", "-tx", strconv.FormatInt(refundTxs[0].ID, 10), "-with", "Alice")
+	wantErr(t, err, "only outgoing")
+	// Too few participants and shares that do not add up.
+	if _, err := run(t, "add", "-amount", "10", "-desc", "Snack", "-account", "Cash", "-date", "2027-01-02"); err != nil {
+		t.Fatal(err)
+	}
+	snackTxs, err := openTestStore(t).Transactions(store.TransactionFilter{Search: "Snack"})
+	if err != nil {
+		t.Fatalf("Snack tx = %+v, %v", snackTxs, err)
+	}
+	var snackTxID int64
+	for _, tx := range snackTxs {
+		if tx.Description == "Snack" {
+			snackTxID = tx.ID
+		}
+	}
+	if snackTxID == 0 {
+		t.Fatalf("Snack tx not found in %+v", snackTxs)
+	}
+	snackID := strconv.FormatInt(snackTxID, 10)
+	_, err = run(t, "split", "add", "-tx", snackID, "-with", "Alice", "-no-me")
+	wantErr(t, err, "at least two participants")
+	_, err = run(t, "split", "add", "-tx", snackID, "-shares", "Me=5,Alice=4")
+	wantErr(t, err, "add up to 9.00 but the expense is 10.00")
+	_, err = run(t, "split", "rm", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(t, "split", "rm", "2")
+	wantErr(t, err, "no split with id 2")
+	_, err = run(t, "split", "rm", "abc")
+	wantErr(t, err, "invalid split id")
+	_, err = run(t, "split", "show", "999")
+	wantErr(t, err, "no split with id 999")
+	_, err = run(t, "split", "show")
+	wantErr(t, err, "split id is required")
+	_, err = run(t, "split", "bogus")
+	wantErr(t, err, "unknown split subcommand")
+
+	_, err = run(t, "friend", "rm", "Alice")
+	wantErr(t, err, "recorded splits or loans")
+	_, err = run(t, "friend", "show", "Nobody")
+	wantErr(t, err, "no friend named")
+	_, err = run(t, "friend", "show")
+	wantErr(t, err, "name is required")
+	_, err = run(t, "friend", "rm")
+	wantErr(t, err, "name is required")
+	_, err = run(t, "friend", "bogus")
+	wantErr(t, err, "unknown friend subcommand")
+	if _, err := run(t, "friend", "add", "Temp"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "friend", "rm", "Temp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Deleted friend Temp")
+
+	_, err = run(t, "lend")
+	wantErr(t, err, "friend name is required")
+	_, err = run(t, "lend", "Alice")
+	wantErr(t, err, "-amount is required")
+	_, err = run(t, "lend", "Alice", "-amount", "bad")
+	wantErr(t, err, "invalid amount")
+	_, err = run(t, "lend", "Alice", "-amount", "10", "-date", "bad")
+	wantErr(t, err, "invalid date")
+	_, err = run(t, "settle")
+	wantErr(t, err, "friend name is required")
+	_, err = run(t, "settle", "Alice")
+	wantErr(t, err, "-amount is required")
+	_, err = run(t, "settle", "Nobody", "-amount", "5")
+	wantErr(t, err, "no friend named")
+	_, err = run(t, "settle", "Alice", "-amount", "5", "-direction", "sideways")
+	wantErr(t, err, "direction")
+	_, err = run(t, "settle", "Alice", "-amount", "5", "-account", "Missing")
+	wantErr(t, err, "no account named")
+}
+
+func TestCalcCommand(t *testing.T) {
+	cases := map[string]string{
+		"1200/3":     "400",
+		"1200 + 18%": "1416",
+		"(1+2)*3":    "9",
+		"100/3":      "33.333333",
+		"X = 1200/4": "300",
+		"$1,200/4":   "300",
+	}
+	for expr, want := range cases {
+		out, err := run(t, append([]string{"calc"}, strings.Fields(expr)...)...)
+		if err != nil {
+			t.Errorf("calc %q: %v", expr, err)
+			continue
+		}
+		if strings.TrimSpace(out) != want {
+			t.Errorf("calc %q = %q, want %q", expr, strings.TrimSpace(out), want)
+		}
+	}
+	out, err := run(t, "calc", "1200 + 18%")
+	if err != nil || strings.TrimSpace(out) != "1416" {
+		t.Errorf("calc quoted = %q, %v", strings.TrimSpace(out), err)
+	}
+	if _, err := run(t, "calc"); err == nil {
+		t.Error("calc without expression should fail")
+	}
+	if _, err := run(t, "calc", "1/0"); err == nil {
+		t.Error("division by zero should fail")
+	}
+	if _, err := run(t, "calc", "1+"); err == nil {
+		t.Error("invalid expression should fail")
+	}
 }

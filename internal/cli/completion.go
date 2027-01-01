@@ -27,7 +27,7 @@ func cmdCompletion(args []string) error {
 const bashCompletion = `# bash completion for finmgmt
 _finmgmt_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local cmds="tui init account category add edit transfer list rm import rule tag filter fx export report forecast budget goal bill recurring backup config db version completion doctor help"
+    local cmds="tui init account category add edit transfer list rm import rule tag filter fx friend split lend borrow settle calc export report forecast budget goal bill recurring backup config db version completion doctor help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$cmds" -- "$cur") )
     fi
@@ -53,6 +53,12 @@ _finmgmt() {
         'tag:manage transaction tags'
         'filter:save, list, apply or delete saved filters'
         'fx:manage exchange rates for multi-currency accounts'
+        'friend:manage friends and split/loan balances'
+        'split:split an expense among friends'
+        'lend:record money you lent to a friend'
+        'borrow:record money you borrowed from a friend'
+        'settle:record a repayment with a friend'
+        'calc:evaluate a quick calculation'
         'export:export transactions as CSV'
         'report:monthly, yearly or range report'
         'forecast:projected balance after upcoming bills'
@@ -75,14 +81,14 @@ if [ "$funcstack[1]" = "_finmgmt" ]; then _finmgmt "$@"; else compdef _finmgmt f
 `
 
 const fishCompletion = `# fish completion for finmgmt
-complete -c finmgmt -f -n "__fish_use_subcommand" -a "tui init account category add edit transfer list rm import rule tag filter fx export report forecast budget goal bill recurring backup config db version completion doctor help"
+complete -c finmgmt -f -n "__fish_use_subcommand" -a "tui init account category add edit transfer list rm import rule tag filter fx friend split lend borrow settle calc export report forecast budget goal bill recurring backup config db version completion doctor help"
 complete -c finmgmt -n "__fish_seen_subcommand_from completion" -a "bash zsh fish powershell"
 `
 
 const powershellCompletion = `# powershell completion for finmgmt
 Register-ArgumentCompleter -Native -CommandName finmgmt -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $commands = @('tui','init','account','category','add','edit','transfer','list','rm','import','rule','tag','filter','fx','export','report','forecast','budget','goal','bill','recurring','backup','config','db','version','completion','doctor','help')
+    $commands = @('tui','init','account','category','add','edit','transfer','list','rm','import','rule','tag','filter','fx','friend','split','lend','borrow','settle','calc','export','report','forecast','budget','goal','bill','recurring','backup','config','db','version','completion','doctor','help')
     $commands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }

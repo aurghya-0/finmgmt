@@ -49,6 +49,18 @@ func Run(args []string) error {
 		return cmdFilter(args[1:])
 	case "fx":
 		return cmdFX(args[1:])
+	case "friend", "friends":
+		return cmdFriend(args[1:])
+	case "split":
+		return cmdSplit(args[1:])
+	case "lend":
+		return cmdLend(args[1:])
+	case "borrow":
+		return cmdBorrow(args[1:])
+	case "settle":
+		return cmdSettle(args[1:])
+	case "calc":
+		return cmdCalc(args[1:])
 	case "export":
 		return cmdExport(args[1:])
 	case "report":
@@ -207,6 +219,18 @@ Usage:
   finmgmt fx set -base USD -quote EUR -rate 0.92 [-date 2027-01-01]
   finmgmt fx list
   finmgmt fx rm -base USD -quote EUR -date 2027-01-01
+
+  finmgmt friend add Alice         (names entered in splits/loans are saved automatically)
+  finmgmt friend list              balances: who owes you / whom you owe
+  finmgmt friend show Alice        full split and loan history
+  finmgmt friend rm Alice
+  finmgmt split add -tx <transaction-id> -with Alice,Bob [-no-me]
+                     [-shares "Alice=12,Bob=12,Me=12"] [-notes ...]
+  finmgmt split list|show <id>|rm <id>
+  finmgmt lend Alice -amount 50 [-desc "Concert ticket"] [-date 2027-01-01]
+  finmgmt borrow Bob -amount 20 [-desc ...] [-date ...]
+  finmgmt settle Alice -amount 15 [-direction in|out] [-account Cash] [-desc ...] [-date ...]
+  finmgmt calc "1200/3"            quick calculator (percentages, variables)
   finmgmt category add|list|rm ...
   finmgmt bill add|list|edit|pay|due|post-due|toggle ...   (alias: recurring)
   finmgmt bill add -name Salary -amount 3200 -due 2027-01-01 -in -freq monthly

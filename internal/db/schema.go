@@ -156,6 +156,51 @@ var migrations = [][]string{
 			PRIMARY KEY (base, quote, date)
 		)`,
 	},
+	// v11: friends, shared expenses (split by name) and personal loans.
+	{
+		`CREATE TABLE people (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			created_at TEXT NOT NULL DEFAULT (datetime('now'))
+		)`,
+		`CREATE TABLE shared_expenses (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			description TEXT NOT NULL,
+			date        TEXT NOT NULL,
+			amount      INTEGER NOT NULL CHECK (amount > 0),
+			payer_id    INTEGER REFERENCES people(id),
+			notes       TEXT NOT NULL DEFAULT '',
+			created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+		)`,
+		`CREATE INDEX idx_shared_expenses_date ON shared_expenses(date)`,
+		`CREATE TABLE shared_shares (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			expense_id INTEGER NOT NULL REFERENCES shared_expenses(id) ON DELETE CASCADE,
+			person_id  INTEGER REFERENCES people(id),
+			amount     INTEGER NOT NULL CHECK (amount > 0)
+		)`,
+		`CREATE INDEX idx_shared_shares_expense ON shared_shares(expense_id)`,
+		`CREATE UNIQUE INDEX idx_shared_shares_me ON shared_shares(expense_id) WHERE person_id IS NULL`,
+		`CREATE UNIQUE INDEX idx_shared_shares_person ON shared_shares(expense_id, person_id) WHERE person_id IS NOT NULL`,
+		`CREATE TABLE person_ledger (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			person_id   INTEGER NOT NULL REFERENCES people(id),
+			date        TEXT NOT NULL,
+			kind        TEXT NOT NULL CHECK (kind IN ('lend', 'borrow', 'repay_in', 'repay_out')),
+			amount      INTEGER NOT NULL CHECK (amount > 0),
+			description TEXT NOT NULL DEFAULT '',
+			created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+		)`,
+		`CREATE INDEX idx_person_ledger_person ON person_ledger(person_id, date)`,
+	},
+	// v12: splits reference the transaction they split; settlements create a
+	// matching account transaction.
+	{
+		`ALTER TABLE shared_expenses ADD COLUMN transaction_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE`,
+		`CREATE UNIQUE INDEX idx_shared_expenses_tx ON shared_expenses(transaction_id) WHERE transaction_id IS NOT NULL`,
+		`ALTER TABLE person_ledger ADD COLUMN transaction_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE`,
+		`CREATE UNIQUE INDEX idx_person_ledger_tx ON person_ledger(transaction_id) WHERE transaction_id IS NOT NULL`,
+	},
 }
 
 // schemaVersion returns the highest applied migration, or 0 when the

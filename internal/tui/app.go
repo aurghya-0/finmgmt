@@ -23,13 +23,14 @@ const (
 	screenReports
 	screenBudgets
 	screenGoals
+	screenFriends
 	screenSettings
 	screenCount
 )
 
 var screenNames = []string{
 	"Dashboard", "Transactions", "Accounts", "Recurring",
-	"Reports", "Budgets", "Goals", "Settings",
+	"Reports", "Budgets", "Goals", "Friends", "Settings",
 }
 
 const (
@@ -71,8 +72,10 @@ type App struct {
 	reports      reportsModel
 	budgets      budgetsModel
 	goals        goalsModel
+	friends      friendsModel
 	settings     settingsModel
 
+	calc calcModel
 	form *formModel
 }
 
@@ -87,7 +90,9 @@ func New(s *store.Store) App {
 	a.reports = newReports(s)
 	a.budgets = newBudgets(s)
 	a.goals = newGoals(s)
+	a.friends = newFriends(s)
 	a.settings = newSettings(s)
+	a.calc = newCalc()
 	return a
 }
 
@@ -103,7 +108,7 @@ func (a App) Init() tea.Cmd { return nil }
 func (a App) bodyHeight() int {
 	chrome := 3
 	if a.width < narrowWidth {
-		chrome++ // compact tab strip
+		chrome += len(compactTabLayout(a.width))
 	}
 	h := a.height - chrome
 	if h < 5 {
@@ -174,12 +179,24 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return a.updateMouse(msg)
 	case tea.KeyMsg:
+		if a.calc.open {
+			if msg.String() == "ctrl+c" {
+				return a, tea.Quit
+			}
+			return a, a.calc.update(msg)
+		}
 		if a.form != nil {
 			return a.updateForm(msg)
 		}
 		switch msg.String() {
 		case "ctrl+c", "q":
 			return a, tea.Quit
+		case "=":
+			a.calc.open = true
+			a.calc.input = ""
+			a.calc.histIdx = -1
+			a.calc.clearPreview()
+			return a, nil
 		case "ctrl+k":
 			a.form = a.paletteForm()
 			return a, nil
@@ -194,7 +211,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			a.refreshAll()
 			return a, a.setStatus(status, false)
-		case "1", "2", "3", "4", "5", "6", "7", "8":
+		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 			a.switchScreen(screen(msg.String()[0] - '1'))
 			return a, a.setStatus("", false)
 		case "tab":
@@ -299,6 +316,8 @@ func (a *App) updateScreen(msg tea.KeyMsg) updateResult {
 		return a.budgets.update(msg, h)
 	case screenGoals:
 		return a.goals.update(msg, h)
+	case screenFriends:
+		return a.friends.update(msg, h)
 	case screenSettings:
 		return a.settings.update(msg, h)
 	}
@@ -313,6 +332,7 @@ func (a *App) refreshAll() {
 	a.reports.refresh()
 	a.budgets.refresh()
 	a.goals.refresh()
+	a.friends.refresh()
 	a.settings.refresh()
 }
 
@@ -323,6 +343,11 @@ func (a *App) switchScreen(sc screen) {
 		a.settings.rulesMode = false
 		a.settings.tagsMode = false
 		a.settings.filtersMode = false
+	}
+	if a.screen == screenFriends && sc != screenFriends {
+		a.friends.detail = false
+		a.friends.activity = nil
+		a.friends.actCursor, a.friends.actOffset = 0, 0
 	}
 	a.screen = sc
 	a.refreshCurrent()
@@ -344,18 +369,23 @@ func (a *App) refreshCurrent() {
 		a.budgets.refresh()
 	case screenGoals:
 		a.goals.refresh()
+	case screenFriends:
+		a.friends.refresh()
 	case screenSettings:
 		a.settings.refresh()
 	}
 }
 
 func (a App) help() string {
+	if a.calc.open {
+		return "type expression · enter save · ↑/↓ history · ctrl+u clear · esc close"
+	}
 	if a.form != nil {
 		return "tab next · ←/→ change option · enter save · esc cancel"
 	}
 	switch a.screen {
 	case screenTransactions:
-		return "n new · e edit · t transfer · + quick · / search · f filter · F save filter · x clear · s sort · q quit"
+		return "n new · e edit · S split · t transfer · + quick · / search · f filter · F save filter · x clear · s sort · q quit"
 	case screenAccounts:
 		return "j/k move · n new account · e edit · d delete · q quit"
 	case screenBills:
@@ -366,6 +396,13 @@ func (a App) help() string {
 		return "j/k move · n new budget · e edit · d delete · [ ] month · q quit"
 	case screenGoals:
 		return "j/k move · n new goal · e edit · c contribute · d delete · q quit"
+	case screenFriends:
+		if a.friends.detail {
+			return "j/k move · l lend · b borrow · p settle · s split · x delete entry · esc back · q quit"
+		}
+		return "j/k move · enter history · n friend · s split · l lend · b borrow · p settle · d delete · q quit"
+	case screenDashboard:
+		return "1-9 or tab switch screens · ctrl+k commands · = calculator · u undo · q quit"
 	case screenSettings:
 		if a.settings.rulesMode {
 			return "n new rule · d delete · esc back · q quit"
@@ -378,7 +415,7 @@ func (a App) help() string {
 		}
 		return "j/k move · enter edit or run · q quit"
 	default:
-		return "1-8 or tab switch screens · ctrl+k commands · u undo · q quit"
+		return "1-9 or tab switch screens · ctrl+k commands · = calculator · u undo · q quit"
 	}
 }
 
@@ -407,18 +444,57 @@ func (a App) sidebar(bodyH int) string {
 	return drawBox(strings.Join(lines, "\n"), sidebarWidth, bodyH)
 }
 
+var compactLabels = []string{
+	"1 Dash", "2 Txns", "3 Accts", "4 Recur", "5 Reports",
+	"6 Budgets", "7 Goals", "8 Friends", "9 Settings",
+}
+
+// compactTabLayout groups the compact tab labels into rows that fit width.
+func compactTabLayout(width int) [][]int {
+	if width <= 0 {
+		width = narrowWidth
+	}
+	var rows [][]int
+	var cur []int
+	curW := 0
+	for i, label := range compactLabels {
+		lw := lipgloss.Width(label)
+		extra := lw
+		if len(cur) > 0 {
+			extra++
+		}
+		if len(cur) > 0 && 1+curW+extra > width {
+			rows = append(rows, cur)
+			cur = nil
+			curW = 0
+			extra = lw
+		}
+		cur = append(cur, i)
+		curW += extra
+	}
+	if len(cur) > 0 {
+		rows = append(rows, cur)
+	}
+	return rows
+}
+
 // compactTabs renders the narrow-terminal navigation strip.
 func (a App) compactTabs() string {
-	labels := []string{"1 Dash", "2 Txns", "3 Accts", "4 Recur", "5 Reports", "6 Budgets", "7 Goals", "8 Settings"}
-	parts := make([]string, len(labels))
-	for i, label := range labels {
-		if screen(i) == a.screen {
-			parts[i] = styleMenuActive.Render(" " + label + " ")
-		} else {
-			parts[i] = styleMenu.Render(label)
+	layout := compactTabLayout(a.width)
+	lines := make([]string, 0, len(layout))
+	for _, row := range layout {
+		parts := make([]string, len(row))
+		for j, idx := range row {
+			label := compactLabels[idx]
+			if screen(idx) == a.screen {
+				parts[j] = styleMenuActive.Render(" " + label + " ")
+			} else {
+				parts[j] = styleMenu.Render(label)
+			}
 		}
+		lines = append(lines, fitWidth(" "+strings.Join(parts, " "), a.width))
 	}
-	return fitWidth(" "+strings.Join(parts, " "), a.width)
+	return strings.Join(lines, "\n")
 }
 
 func (a App) helpBar() string {
@@ -445,8 +521,9 @@ func (a App) statusLine() string {
 // ---------- command palette ----------
 
 var paletteCommands = []string{
-	"Dashboard", "Transactions", "Accounts", "Recurring (bills)", "Reports", "Budgets", "Goals", "Settings",
-	"New transaction", "New bill", "New budget", "New goal", "Transfer", "Search transactions",
+	"Dashboard", "Transactions", "Accounts", "Recurring (bills)", "Reports", "Budgets", "Goals", "Friends", "Settings",
+	"New transaction", "New bill", "New budget", "New goal", "New friend", "Split transaction", "Split expense",
+	"Lend money", "Settle up", "Transfer", "Search transactions", "Calculator",
 	"Pay due bills", "Contribute to goal", "Export PDF report", "Backup now",
 }
 
@@ -474,7 +551,7 @@ func (a *App) runPalette(cmd string) (string, error) {
 	screens := map[string]screen{
 		"Dashboard": screenDashboard, "Transactions": screenTransactions, "Accounts": screenAccounts,
 		"Recurring (bills)": screenBills, "Reports": screenReports, "Budgets": screenBudgets,
-		"Goals": screenGoals, "Settings": screenSettings,
+		"Goals": screenGoals, "Friends": screenFriends, "Settings": screenSettings,
 	}
 	if sc, ok := screens[picked]; ok {
 		a.switchScreen(sc)
@@ -495,6 +572,22 @@ func (a *App) runPalette(cmd string) (string, error) {
 		res = dispatch(screenBudgets, "n")
 	case "New goal":
 		res = dispatch(screenGoals, "n")
+	case "New friend":
+		res = dispatch(screenFriends, "n")
+	case "Split transaction":
+		res = dispatch(screenTransactions, "S")
+	case "Split expense":
+		res = dispatch(screenFriends, "s")
+	case "Calculator":
+		a.calc.open = true
+		a.calc.input = ""
+		a.calc.histIdx = -1
+		a.calc.clearPreview()
+		return "Calculator", nil
+	case "Lend money":
+		res = dispatch(screenFriends, "l")
+	case "Settle up":
+		res = dispatch(screenFriends, "p")
 	case "Transfer":
 		res = dispatch(screenTransactions, "t")
 	case "Search transactions":
@@ -541,7 +634,9 @@ func (a App) View() string {
 	innerH := bodyH - 2
 
 	var content string
-	if a.form != nil {
+	if a.calc.open {
+		content = a.calc.view(innerW, innerH, a.store.CurrencySymbol())
+	} else if a.form != nil {
 		content = a.form.view(innerW)
 	} else {
 		switch a.screen {
@@ -559,6 +654,8 @@ func (a App) View() string {
 			content = a.budgets.view(innerW, innerH)
 		case screenGoals:
 			content = a.goals.view(innerW, innerH)
+		case screenFriends:
+			content = a.friends.view(innerW, innerH)
 		case screenSettings:
 			content = a.settings.view(innerW, innerH)
 		}

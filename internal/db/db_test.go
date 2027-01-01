@@ -613,3 +613,193 @@ func TestMigrationV10MultiCurrency(t *testing.T) {
 		t.Error("fx_rates primary key not enforced")
 	}
 }
+
+func TestMigrationV11Friends(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:10] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v10 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name, kind, currency) VALUES ('Legacy', 'checking', 'USD')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v10 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var legacy int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM accounts WHERE name = 'Legacy'`).Scan(&legacy); err != nil || legacy != 1 {
+		t.Errorf("legacy account preserved count = %d (err=%v)", legacy, err)
+	}
+
+	res, err := d.Exec(`INSERT INTO people(name) VALUES ('Alice')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID, _ := res.LastInsertId()
+	res, err = d.Exec(`INSERT INTO shared_expenses(description, date, amount) VALUES ('Pizza', '2027-01-01', 3600)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expID, _ := res.LastInsertId()
+	if _, err := d.Exec(`INSERT INTO shared_shares(expense_id, person_id, amount) VALUES (?, NULL, 1800)`, expID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO shared_shares(expense_id, person_id, amount) VALUES (?, NULL, 100)`, expID); err == nil {
+		t.Error("duplicate Me share should violate unique partial index")
+	}
+	if _, err := d.Exec(`INSERT INTO shared_shares(expense_id, person_id, amount) VALUES (?, ?, 1800)`, expID, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO shared_shares(expense_id, person_id, amount) VALUES (?, ?, 1800)`, expID, aliceID); err == nil {
+		t.Error("duplicate person share should violate unique partial index")
+	}
+	if _, err := d.Exec(`INSERT INTO shared_shares(expense_id, person_id, amount) VALUES (?, ?, 0)`, expID, aliceID); err == nil {
+		t.Error("zero share should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount) VALUES (?, '2027-01-01', 'lend', 500)`, aliceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount) VALUES (?, '2027-01-01', 'gift', 500)`, aliceID); err == nil {
+		t.Error("invalid ledger kind should violate CHECK")
+	}
+	if _, err := d.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount) VALUES (?, '2027-01-01', 'lend', 0)`, aliceID); err == nil {
+		t.Error("zero ledger amount should violate CHECK")
+	}
+	if _, err := d.Exec(`DELETE FROM people WHERE id = ?`, aliceID); err == nil {
+		t.Error("deleting a referenced person should be blocked by FK")
+	}
+	if _, err := d.Exec(`DELETE FROM shared_expenses WHERE id = ?`, expID); err != nil {
+		t.Fatal(err)
+	}
+	var shares int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM shared_shares WHERE expense_id = ?`, expID).Scan(&shares); err != nil || shares != 0 {
+		t.Errorf("shares after expense delete = %d (err=%v), want 0", shares, err)
+	}
+}
+
+func TestMigrationV12SplitLinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:11] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v11 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name, kind, currency) VALUES ('Cash', 'cash', 'USD')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO transactions(account_id, amount, direction, description, date)
+		VALUES (1, 3600, 'out', 'Pizza', '2027-01-01')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO people(name) VALUES ('Alice')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO shared_expenses(description, date, amount) VALUES ('Legacy lunch', '2027-01-02', 1000)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount) VALUES (1, '2027-01-02', 'lend', 500)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v11 db: %v", err)
+	}
+	defer d.Close()
+
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != len(migrations) {
+		t.Errorf("schema version = %d, want %d", version, len(migrations))
+	}
+	var legacyExpenses, legacyLedger int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM shared_expenses WHERE description = 'Legacy lunch' AND transaction_id IS NULL`).Scan(&legacyExpenses); err != nil || legacyExpenses != 1 {
+		t.Errorf("legacy shared expense count = %d (err=%v), want 1", legacyExpenses, err)
+	}
+	if err := d.QueryRow(`SELECT COUNT(*) FROM person_ledger WHERE kind = 'lend' AND transaction_id IS NULL`).Scan(&legacyLedger); err != nil || legacyLedger != 1 {
+		t.Errorf("legacy ledger count = %d (err=%v), want 1", legacyLedger, err)
+	}
+	if _, err := d.Exec(`INSERT INTO shared_expenses(transaction_id, description, date, amount)
+		VALUES (1, 'Pizza', '2027-01-01', 3600)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO shared_expenses(transaction_id, description, date, amount)
+		VALUES (1, 'Again', '2027-01-01', 3600)`); err == nil {
+		t.Error("duplicate split for the same transaction should violate the unique index")
+	}
+	if _, err := d.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount, transaction_id)
+		VALUES (1, '2027-01-03', 'repay_in', 1200, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO person_ledger(person_id, date, kind, amount, transaction_id)
+		VALUES (1, '2027-01-04', 'repay_in', 1200, 1)`); err == nil {
+		t.Error("duplicate ledger entry for the same transaction should violate the unique index")
+	}
+	// Deleting the transaction cascades to the linked split and ledger entry.
+	if _, err := d.Exec(`DELETE FROM transactions WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	var linkedExpenses, linkedLedger int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM shared_expenses WHERE transaction_id = 1`).Scan(&linkedExpenses); err != nil || linkedExpenses != 0 {
+		t.Errorf("linked shared expenses after tx delete = %d (err=%v), want 0", linkedExpenses, err)
+	}
+	if err := d.QueryRow(`SELECT COUNT(*) FROM person_ledger WHERE transaction_id = 1`).Scan(&linkedLedger); err != nil || linkedLedger != 0 {
+		t.Errorf("linked ledger entries after tx delete = %d (err=%v), want 0", linkedLedger, err)
+	}
+}

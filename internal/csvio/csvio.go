@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +33,7 @@ type ImportResult struct {
 }
 
 type columns struct {
-	date, description, amount, debit, credit, category int
+	date, description, amount, debit, credit, category, direction int
 }
 
 func (c columns) ok() bool {
@@ -40,18 +41,22 @@ func (c columns) ok() bool {
 }
 
 var aliases = map[string][]string{
-	"date":        {"date", "transaction date", "posted date", "posting date", "value date", "book date"},
-	"description": {"description", "payee", "memo", "name", "details", "narrative", "transaction"},
+	"date":        {"date", "transaction date", "txn date", "trans date", "posted date", "posting date", "value date", "book date"},
+	"description": {"description", "particulars", "narration", "remarks", "payee", "memo", "name", "details", "narrative", "transaction", "transaction details"},
 	"amount":      {"amount", "value", "transaction amount"},
 	"debit":       {"debit", "withdrawal", "withdrawals", "money out", "paid out"},
 	"credit":      {"credit", "deposit", "deposits", "money in", "paid in"},
 	"category":    {"category", "categories"},
+	"direction":   {"dr / cr", "dr/cr", "drcr", "dr cr", "cr / dr", "cr/dr", "debit/credit", "debit / credit", "type", "transaction type"},
+	"balance":     {"balance", "closing balance", "running balance"},
 }
 
 func normalizeHeader(s string) string {
+	s = strings.TrimPrefix(s, "\ufeff")
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, "_", " ")
 	s = strings.ReplaceAll(s, "-", " ")
+	s = strings.ReplaceAll(s, ".", " ")
 	return strings.Join(strings.Fields(s), " ")
 }
 
@@ -66,6 +71,47 @@ func matchColumn(header []string, kind string) int {
 	return -1
 }
 
+func matchAlias(h string, list []string) bool {
+	for _, a := range list {
+		if h == a {
+			return true
+		}
+	}
+	return false
+}
+
+// matchDirection finds the transaction-direction column (e.g. "Dr / Cr"). Some
+// statements repeat "Dr / Cr" after "Balance"; skip columns after the balance
+// column when possible and prefer the one closest to Amount.
+func matchDirection(header []string) int {
+	amount := matchColumn(header, "amount")
+	balance := matchColumn(header, "balance")
+	best := -1
+	for i, h := range header {
+		if !matchAlias(h, aliases["direction"]) {
+			continue
+		}
+		if balance >= 0 && i > balance {
+			continue
+		}
+		if amount >= 0 {
+			if best < 0 || absInt(i-amount) < absInt(best-amount) {
+				best = i
+			}
+		} else if best < 0 {
+			best = i
+		}
+	}
+	return best
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func mapColumns(header []string) columns {
 	return columns{
 		date:        matchColumn(header, "date"),
@@ -74,6 +120,7 @@ func mapColumns(header []string) columns {
 		debit:       matchColumn(header, "debit"),
 		credit:      matchColumn(header, "credit"),
 		category:    matchColumn(header, "category"),
+		direction:   matchDirection(header),
 	}
 }
 
@@ -96,14 +143,43 @@ var dateLayouts = []string{
 	"02-01-2006", "2 Jan 2006", "Jan 2, 2006", "Jan 2 2006", "02.01.2006",
 }
 
-func parseDate(s string) (string, error) {
-	s = strings.TrimSpace(s)
+// timeSuffix matches a trailing clock time such as " 13:00", ":05" or
+// "T09:12:33", including optional fractional seconds and AM/PM.
+var timeSuffix = regexp.MustCompile(`[ T]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*(?i:[ap]m))?$`)
+
+func parseDateLayouts(s string) (string, bool) {
 	for _, layout := range dateLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.Format("2006-01-02"), nil
+			return t.Format("2006-01-02"), true
+		}
+	}
+	return "", false
+}
+
+func parseDate(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if out, ok := parseDateLayouts(s); ok {
+		return out, nil
+	}
+	if base := timeSuffix.ReplaceAllString(s, ""); base != s {
+		if out, ok := parseDateLayouts(strings.TrimSpace(base)); ok {
+			return out, nil
 		}
 	}
 	return "", fmt.Errorf("unrecognized date %q", s)
+}
+
+// parseDrCr reads a DR/CR style direction cell. DR means money out, CR money in.
+func parseDrCr(s string) (string, bool) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.TrimSuffix(s, ".")
+	switch s {
+	case "DR", "D", "DEBIT", "OUT", "WITHDRAWAL", "WITHDRAW":
+		return "out", true
+	case "CR", "C", "CREDIT", "IN", "DEPOSIT":
+		return "in", true
+	}
+	return "", false
 }
 
 // parseAmount reads a statement amount, tolerating currency symbols, thousands
@@ -232,12 +308,18 @@ func Import(s *store.Store, account model.Account, r io.Reader, opts ImportOptio
 			if v == 0 {
 				continue
 			}
-			if v < 0 {
-				direction = "out"
-				amount = -v
-			} else {
-				direction = "in"
-				amount = v
+			amount = abs(v)
+			if cols.direction >= 0 {
+				if d, ok := parseDrCr(cell(row, cols.direction)); ok {
+					direction = d
+				}
+			}
+			if direction == "" {
+				if v < 0 {
+					direction = "out"
+				} else {
+					direction = "in"
+				}
 			}
 			switch sign {
 			case "out":

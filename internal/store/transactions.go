@@ -138,17 +138,20 @@ func (s *Store) AddTransactionTx(tx *sql.Tx, t model.NewTransaction) (int64, err
 	return insertTransaction(tx, t)
 }
 
-// UpdateTransaction replaces the editable fields of a transaction. Transfer
-// entries cannot be edited this way.
-// UpdateTransaction replaces the editable fields of a transaction, including
-// its split legs (an edit replaces any existing splits with t.Splits).
+// UpdateTransaction replaces the editable fields of a transaction. Its split
+// legs (category splits) are replaced; a transaction linked to a friend split
+// keeps its amount and direction, and its split description/date follow the
+// edit. Settlement transactions are managed from the friend ledger instead.
 func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
 	if err := validateNewTransaction(t); err != nil {
 		return err
 	}
+	display := s.DisplayCurrency()
 	return s.WithTx(func(tx *sql.Tx) error {
-		var group string
-		err := tx.QueryRow(`SELECT COALESCE(transfer_group, '') FROM transactions WHERE id = ?`, id).Scan(&group)
+		var group, curDirection string
+		var curAmount int64
+		err := tx.QueryRow(`SELECT COALESCE(transfer_group, ''), amount, direction FROM transactions WHERE id = ?`, id).
+			Scan(&group, &curAmount, &curDirection)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -157,6 +160,33 @@ func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
 		}
 		if group != "" {
 			return errInvalid("this is one side of a transfer; delete the transfer instead")
+		}
+		var settlementRefs int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM person_ledger WHERE transaction_id = ?`, id).Scan(&settlementRefs); err != nil {
+			return err
+		}
+		if settlementRefs > 0 {
+			return errInvalid("this transaction records a friend settlement; delete it instead of editing")
+		}
+		var sharedSplitID int64
+		splitErr := tx.QueryRow(`SELECT id FROM shared_expenses WHERE transaction_id = ?`, id).Scan(&sharedSplitID)
+		if splitErr != nil && !errors.Is(splitErr, sql.ErrNoRows) {
+			return splitErr
+		}
+		if splitErr == nil {
+			if curDirection != "out" || t.Direction != "out" {
+				return errInvalid("this transaction is split with friends; remove the split before changing its direction")
+			}
+			if t.Amount != curAmount {
+				return errInvalid("this transaction is split with friends; remove the split before changing its amount")
+			}
+			var accountCurrency string
+			if err := tx.QueryRow(`SELECT COALESCE(currency, '') FROM accounts WHERE id = ?`, t.AccountID).Scan(&accountCurrency); err != nil {
+				return err
+			}
+			if accountCurrency != "" && accountCurrency != display {
+				return fmt.Errorf("splitting requires an account in %s (this account is in %s)", display, accountCurrency)
+			}
 		}
 		var catID *int64 = t.CategoryID
 		if len(t.Splits) > 0 {
@@ -167,6 +197,12 @@ func (s *Store) UpdateTransaction(id int64, t model.NewTransaction) error {
 			WHERE id = ?`,
 			t.AccountID, catID, t.Amount, t.Direction, t.Description, t.Date, t.Notes, id); err != nil {
 			return err
+		}
+		if splitErr == nil {
+			if _, err := tx.Exec(`UPDATE shared_expenses SET description = ?, date = ? WHERE transaction_id = ?`,
+				t.Description, t.Date, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`DELETE FROM transaction_splits WHERE transaction_id = ?`, id); err != nil {
 			return err

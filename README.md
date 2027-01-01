@@ -28,6 +28,7 @@
 - **Split transactions**: one payment spread across several categories, counted per leg in reports and budgets
 - **Tags** on transactions with AND filtering (`-tag`, `tag:name`) and **saved filters**
 - **CSV import/export** for bank statements, with auto-categorization rules
+- **Friends & split expenses**: split any outgoing transaction among saved names (evenly or by custom shares), track who owes you and whom you owe, and record loans, borrowings and repayments — settlements post to your account ledger
 
 **Planning**
 
@@ -46,6 +47,7 @@
 - **Search, filters and sorting** in the transaction list
 - **Editing everywhere**: transactions, bills, accounts and goals
 - **Undo** for deletes, a **command palette**, **quick add**, mouse wheel and sidebar clicks
+- **Built-in calculator**: press `=` in the TUI (or run `finmgmt calc`) for arithmetic, percentages, variables and quick splits
 - **Configurable currency** (`USD`, `EUR`, `GBP`, `INR`, `JPY`, ...)
 
 ## Screenshots
@@ -59,6 +61,8 @@
 ![Budgets](docs/screenshots/budgets.svg)
 
 ![Reports](docs/screenshots/reports.svg)
+
+![Friends & splits](docs/screenshots/friends.svg)
 
 ## Getting started
 
@@ -91,11 +95,11 @@ The first run creates `~/finmgmt/finmgmt.db` and seeds common categories and a C
 finmgmt        # or: finmgmt tui
 ```
 
-Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `5` Reports · `6` Budgets · `7` Goals · `8` Settings.
+Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `5` Reports · `6` Budgets · `7` Goals · `8` Friends · `9` Settings.
 
 | Key | Action |
 | --- | --- |
-| `1`-`8`, `tab` / `shift+tab` | Switch screens |
+| `1`-`9`, `tab` / `shift+tab` | Switch screens |
 | `j` / `k`, `↑` / `↓` | Move selection (mouse wheel works too) |
 | `n` | New item on the current screen |
 | `e` | Edit selected item |
@@ -105,16 +109,22 @@ Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `
 | `/` `f` `F` `x` `s` | Search, filter, save filter, clear filters, cycle sort |
 | `[` `]` | Previous / next month |
 | `a` | All time (transactions) / show all (recurring) |
-| `p` | Pay or record (Recurring) · export PDF (Reports) |
+| `p` | Pay or record (Recurring) · export PDF (Reports) · settle up (Friends) |
 | `P` | Post all due recurring items |
+| `S` | Split the selected outgoing transaction with friends (Transactions) |
 | `c` | Contribute to goal |
 | `i` | Import a CSV statement |
+| `=` | Open the calculator |
 | `ctrl+k` | Command palette |
 | `u` | Undo the last action |
 | `enter` / `esc` | Submit / cancel a form |
 | `q` | Quit |
 
-In forms, `tab` moves between fields, `←`/`→` change select options, and amount fields accept arithmetic like `12.50*3+4.99`. The optional **Split** field takes legs as `Category:Amount, Category:Amount` (at least two, summing to the transaction amount); it replaces the single category. The **Tags** field takes comma-separated tag names and creates any new ones.
+In forms, `tab` moves between fields, `←`/`→` change select options, `space` toggles multi-select options (used for friends on the split form), and amount fields accept arithmetic like `12.50*3+4.99`, `1200*18%` or `1200+18%`. The optional **Split** field takes legs as `Category:Amount, Category:Amount` (at least two, summing to the transaction amount); it replaces the single category. The **Tags** field takes comma-separated tag names and creates any new ones.
+
+Press `=` (or pick **Calculator** from the command palette) for the calculator overlay. It evaluates `+ - * / ( )`, contextual percentages (`1200 + 18%`, `1200 * 18%`), variables (`total = 1200/4`, then `total*3`), `ans` (the last saved result) and commas (`1,200/3`). The preview shows the exact result plus the rounded display-currency amount; `enter` saves to history, `↑`/`↓` recall earlier expressions and `esc` closes. For quick splits just type `1200/3`. The same engine powers `finmgmt calc "1200/3"` and all amount fields.
+
+The **Friends** screen (`8`) lists saved friends with their balance, opens a person's split/loan history with `enter`, and uses `n` friend · `s` split a transaction · `l` lend · `b` borrow · `p` settle · `d` delete friend. Splits are attached to a real outgoing transaction: choose it in the picker form (or press `S` on a selected transaction on the Transactions screen), then split it evenly or with custom shares. In a person's history, `x` deletes the selected entry or split (undo with `u`) and `esc` returns to the list. Saved friends appear as selectable checkboxes in the split form and as selectors for lending, borrowing and settling; new names typed into a split are saved automatically. Settling a friend records a matching account transaction (income when they pay you, expense when you pay them); deleting a settlement removes that transaction too.
 
 ## CLI
 
@@ -157,6 +167,22 @@ finmgmt transfer -from Checking -to Savings -amount 500
 finmgmt list -month 2027-01 -search coffee
 finmgmt list -tag work -tag trip
 finmgmt rm 12
+
+finmgmt friend add Alice
+finmgmt friend list
+finmgmt friend show Alice
+finmgmt friend rm Alice
+finmgmt split add -tx 42 -with Alice,Bob
+finmgmt split add -tx 43 -with Alice,Bob -no-me
+finmgmt split add -tx 44 -shares "Me=20,Alice=30"
+finmgmt split list
+finmgmt split show 1
+finmgmt split rm 1
+finmgmt lend Alice -amount 50 -desc "Concert ticket"
+finmgmt borrow Bob -amount 20
+finmgmt settle Alice -amount 15
+finmgmt settle Bob -amount 10 -direction out -account Checking
+finmgmt calc "1200/3"
 
 finmgmt tag add -name work
 finmgmt tag list
@@ -217,7 +243,24 @@ Run `finmgmt help` for the full summary. Dates are `YYYY-MM-DD`, months `YYYY-MM
 
 ### CSV import
 
-The importer detects the delimiter, finds columns by common header names (`date`, `description`/`payee`/`memo`, `amount`, `debit`/`credit`, `category`) and understands several date and number formats (including `1,234.56`, `12,50` and `(45.00)` for negatives). Rows identical to an existing transaction (same date, amount, direction and description) are skipped, so importing the same statement twice is safe. Use `-sign out|in` to force a direction, `-invert` to flip it, and `-dry-run` to preview.
+The importer detects the delimiter (comma, semicolon or tab) and finds columns by common header names:
+
+- Date: `date`, `transaction date`, `txn date`, `posted date`, `posting date`, `value date`, `book date` — timestamps like `17-11-2026 13:00` are reduced to their date
+- Description: `description`, `particulars`, `narration`, `remarks`, `payee`, `memo`, `name`, `details`, `narrative`, `transaction`
+- Amount: `amount`, `value`, `transaction amount` — or separate `debit`/`withdrawal` and `credit`/`deposit` columns
+- Direction: a `Dr / Cr` (or `DR/CR`, `debit/credit`) column used with a positive amount column — `DR` is money out, `CR` is money in; a repeated `Dr / Cr` after `Balance` is ignored
+- Category: `category`, `categories` (optional)
+
+Other columns such as `Sl. No.`, `Value Date`, `Chq./Ref.No.` and `Balance` are ignored. Dates and numbers can use several formats (including `1,234.56`, `12,50` and `(45.00)` for negatives). Rows identical to an existing transaction (same date, amount, direction and description) are skipped, so importing the same statement twice is safe. Use `-sign out|in` to force a direction (overrides `Dr / Cr`), `-invert` to flip it, and `-dry-run` to preview.
+
+Example statement with a `Dr / Cr` column:
+
+```csv
+Sl. No.,Transaction Date,Value Date,Description,Chq./Ref.No.,Amount,Dr / Cr,Balance,Dr / Cr
+1,17-11-2026 13:00,17-11-2026,KOTAK811/63214364,,5000.00,CR,5000.00,CR
+2,17-11-2026 15:22,17-11-2026,Ac xfr from gl 11997 to,,5000.00,DR,0,CR
+3,17-11-2026 15:27,17-11-2026,UPI/AURG/ UPI-29004,,1.00,DR,29500.00,CR
+```
 
 Import rules auto-categorize rows by description. Add them with `finmgmt rule add -pattern "starbucks" -category Dining` or in the TUI under **Settings → Import rules**. A rule matches by `contains` (case-insensitive, default), `equals` (case-insensitive) or `regex` (Go syntax), can be limited to `in` or `out` rows, and runs in priority order (lowest number first → then oldest). The first matching rule wins over the CSV `category` column.
 
@@ -227,6 +270,19 @@ Every account carries an ISO currency code (default: the display currency). Acco
 
 Set a rate with `finmgmt fx set -base USD -quote EUR -rate 0.92 [-date 2027-01-01]`, meaning **1 USD = 0.92 EUR** on that date. Conversions look up the latest rate on or before the relevant date (transaction date for income/expense/budgets, as-of date for net worth), prefer a direct pair and fall back to the inverse pair. Rounding is half away from zero. If no rate exists, values fall back to 1:1 and `finmgmt doctor` reports `rates missing EUR→USD` and fails until a rate is added.
 
+### Splitting expenses with friends
+
+Friends you mention in a split, loan or borrowing are saved automatically and can be selected later (the TUI shows saved friends as checkboxes/selectors in the Friends forms, and `finmgmt friend add NAME` saves one explicitly). Names are case-insensitive; `Me` always refers to you.
+
+- Splits are attached to an existing **outgoing transaction** (in the display currency, not a transfer): the split takes the transaction's amount, date and description. `finmgmt split add -tx 42 -with Alice,Bob` splits that transaction **evenly** among you and the named friends (Me, Alice and Bob: $12 each for a $36 transaction). Add `-no-me` to pay for friends without including yourself.
+- `-shares "Me=20,Alice=30"` sets exact amounts (they must add up to the transaction amount) and may include `Me`.
+- Even splits distribute leftover cents to the earliest participants (`Me` first, then names in the order given), so shares always sum exactly to the total. Each transaction can have only one friend split; edit its description/date and the split follows, and remove the split before changing its amount or direction.
+- In the TUI, press `S` on a transaction (Transactions screen, `2`) or use **Friends → `s`** to pick an unsplit outgoing transaction. Deleting the transaction removes its split too.
+- Balances are relative to you: positive means the friend owes you, negative means you owe them. `finmgmt friend list` shows every balance plus totals owed to you and owed by you; `finmgmt friend show Alice` shows their full history with signed changes.
+- Record direct IOUs with `finmgmt lend Alice -amount 50` (Alice owes you) and `finmgmt borrow Bob -amount 20` (you owe Bob). `finmgmt settle Alice -amount 15` automatically picks the direction from the current balance; pass `-direction in` (they paid you) or `-direction out` (you paid them) to override it, and `-account Checking` to choose the account.
+- Settling also posts a real transaction to that account (defaults to your default account): income when they pay you, expense when you pay them. Deleting the settlement removes both the ledger entry and the account transaction; deleting the transaction directly from Transactions removes the settlement too.
+- Friend amounts are shown in the display currency; splits require a transaction whose account is in the display currency. Deleting a friend is blocked while they still have splits or loans.
+
 ### PDF reports
 
 `finmgmt report -month 2027-01 -pdf report.pdf` writes a printable monthly statement: income, expense and net cards, net worth, spending and income by category, budgets, the six-month trend and the full transaction list. In the TUI, press `p` on the Reports screen to save it under `~/finmgmt/reports/`.
@@ -235,7 +291,7 @@ Long reports paginate automatically, with the table header repeated on every pag
 
 ## Settings
 
-The Settings screen (`8`) manages:
+The Settings screen (`9`) manages:
 
 - **Currency** - display currency for the whole app (aggregates and symbols)
 - **Default account** - pre-filled in new entry forms

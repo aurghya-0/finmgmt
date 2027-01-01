@@ -19,21 +19,52 @@ type fieldSpec struct {
 	Value       string
 	Placeholder string
 	Suggestions []string
-	Options     []string           // when non-empty the field is a selector
+	Options     []string           // when non-empty the field is a selector or multi-select
+	Multi       bool               // when true, Options is a toggleable multi-select list
 	Validate    func(string) error // optional inline validator for text fields
 }
 
 type field struct {
-	label    string
-	input    textinput.Model
-	options  []string
-	selected int
-	validate func(string) error
+	label       string
+	input       textinput.Model
+	options     []string
+	selected    int
+	multi       bool
+	multiCursor int
+	multiChosen []bool
+	validate    func(string) error
 }
 
-func (f *field) isSelect() bool { return len(f.options) > 0 }
+func (f *field) isSelect() bool { return !f.multi && len(f.options) > 0 }
+func (f *field) isMulti() bool  { return f.multi }
+
+func splitFieldList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func (f *field) selectedNames() []string {
+	if !f.isMulti() {
+		return nil
+	}
+	var out []string
+	for i, on := range f.multiChosen {
+		if on && i < len(f.options) {
+			out = append(out, f.options[i])
+		}
+	}
+	return out
+}
 
 func (f *field) value() string {
+	if f.isMulti() {
+		return strings.Join(f.selectedNames(), ", ")
+	}
 	if f.isSelect() {
 		if f.selected < 0 || f.selected >= len(f.options) {
 			return ""
@@ -69,7 +100,20 @@ func newForm(title string, specs []fieldSpec, onSubmit func([]string) (string, e
 	f := &formModel{title: title, onSubmit: onSubmit, errAt: -1}
 	for _, sp := range specs {
 		fl := field{label: sp.Label, validate: sp.Validate}
-		if len(sp.Options) > 0 {
+		switch {
+		case sp.Multi:
+			fl.multi = true
+			fl.options = sp.Options
+			fl.multiChosen = make([]bool, len(sp.Options))
+			for _, want := range splitFieldList(sp.Value) {
+				for i, o := range sp.Options {
+					if strings.EqualFold(o, want) {
+						fl.multiChosen[i] = true
+						break
+					}
+				}
+			}
+		case len(sp.Options) > 0:
 			fl.options = sp.Options
 			for i, o := range sp.Options {
 				if strings.EqualFold(o, sp.Value) {
@@ -77,7 +121,7 @@ func newForm(title string, specs []fieldSpec, onSubmit func([]string) (string, e
 					break
 				}
 			}
-		} else {
+		default:
 			ti := textinput.New()
 			ti.Placeholder = sp.Placeholder
 			ti.CharLimit = 200
@@ -101,7 +145,7 @@ func newConfirm(title string, onConfirm func() (string, error)) *formModel {
 
 func (f *formModel) focusFirstText() {
 	for i := range f.fields {
-		if !f.fields[i].isSelect() {
+		if !f.fields[i].isSelect() && !f.fields[i].isMulti() {
 			f.fields[i].input.Focus()
 			f.focus = i
 			return
@@ -113,11 +157,11 @@ func (f *formModel) moveFocus(delta int) {
 	if len(f.fields) == 0 {
 		return
 	}
-	if !f.fields[f.focus].isSelect() {
+	if !f.fields[f.focus].isSelect() && !f.fields[f.focus].isMulti() {
 		f.fields[f.focus].input.Blur()
 	}
 	f.focus = (f.focus + delta + len(f.fields)) % len(f.fields)
-	if !f.fields[f.focus].isSelect() {
+	if !f.fields[f.focus].isSelect() && !f.fields[f.focus].isMulti() {
 		f.fields[f.focus].input.Focus()
 		f.fields[f.focus].input.CursorEnd()
 	}
@@ -138,7 +182,7 @@ func (f *formModel) validateField(i int) error {
 		return nil
 	}
 	fl := &f.fields[i]
-	if fl.validate == nil || fl.isSelect() {
+	if fl.validate == nil || fl.isSelect() || fl.isMulti() {
 		return nil
 	}
 	if err := fl.validate(fl.value()); err != nil {
@@ -177,6 +221,24 @@ func (f *formModel) update(msg tea.Msg) tea.Cmd {
 		case "shift+tab", "up":
 			f.clearErr()
 			f.moveFocus(-1)
+			return nil
+		}
+		if f.fields[f.focus].isMulti() {
+			fl := &f.fields[f.focus]
+			switch k.String() {
+			case "left", "h":
+				if len(fl.options) > 0 {
+					fl.multiCursor = (fl.multiCursor - 1 + len(fl.options)) % len(fl.options)
+				}
+			case "right", "l":
+				if len(fl.options) > 0 {
+					fl.multiCursor = (fl.multiCursor + 1) % len(fl.options)
+				}
+			case " ", "space":
+				if len(fl.options) > 0 && fl.multiCursor >= 0 && fl.multiCursor < len(fl.multiChosen) {
+					fl.multiChosen[fl.multiCursor] = !fl.multiChosen[fl.multiCursor]
+				}
+			}
 			return nil
 		}
 		if f.fields[f.focus].isSelect() {
@@ -237,11 +299,15 @@ func (f *formModel) view(w int) string {
 		lines = append(lines, "Press enter to confirm, esc to cancel.")
 	}
 	for i := range f.fields {
-		if !f.fields[i].isSelect() {
+		if !f.fields[i].isSelect() && !f.fields[i].isMulti() {
 			f.fields[i].input.Width = inputW
 		}
 	}
+	hasMulti := false
 	for i, fl := range f.fields {
+		if fl.isMulti() {
+			hasMulti = true
+		}
 		marker := "  "
 		labelStyle := styleLabel
 		if i == f.focus {
@@ -249,14 +315,33 @@ func (f *formModel) view(w int) string {
 			labelStyle = styleAccentLabel
 		}
 		lines = append(lines, marker+labelStyle.Render(fl.label))
-		if fl.isSelect() {
+		switch {
+		case fl.isMulti():
+			arrow := styleMuted
+			if i == f.focus {
+				arrow = styleAccentLabel
+			}
+			if len(fl.options) == 0 {
+				lines = append(lines, "  "+styleMuted.Render("(no saved friends yet)"))
+			} else {
+				mark := "[ ]"
+				if fl.multiCursor < len(fl.multiChosen) && fl.multiChosen[fl.multiCursor] {
+					mark = "[x]"
+				}
+				val := truncate(mark+" "+fl.options[fl.multiCursor], inputW)
+				lines = append(lines, "  "+arrow.Render("‹")+" "+val+" "+arrow.Render("›"))
+				if sel := strings.Join(fl.selectedNames(), ", "); sel != "" {
+					lines = append(lines, "    "+styleMuted.Render("selected: "+truncate(sel, inputW)))
+				}
+			}
+		case fl.isSelect():
 			val := truncate(fl.options[fl.selected], inputW)
 			arrow := styleMuted
 			if i == f.focus {
 				arrow = styleAccentLabel
 			}
 			lines = append(lines, "  "+arrow.Render("‹")+" "+val+" "+arrow.Render("›"))
-		} else {
+		default:
 			lines = append(lines, "  "+fl.input.View())
 		}
 		if f.err != "" && f.errAt == i {
@@ -269,7 +354,11 @@ func (f *formModel) view(w int) string {
 	if f.err != "" && f.errAt < 0 {
 		lines = append(lines, "", styleErr.Render(f.err))
 	}
-	lines = append(lines, "", styleHelp.Render("tab next · ←/→ change option · enter save · esc cancel"))
+	help := "tab next · ←/→ change option · enter save · esc cancel"
+	if hasMulti {
+		help = "tab next · ←/→ option · space toggle · enter save · esc cancel"
+	}
+	lines = append(lines, "", styleHelp.Render(help))
 	boxed := drawBox(strings.Join(lines, "\n"), boxW, len(lines)+2)
 	if left := (w - boxW) / 2; left > 0 {
 		parts := strings.Split(boxed, "\n")
