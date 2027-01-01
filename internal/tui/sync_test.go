@@ -630,3 +630,114 @@ func TestTransientHTTPErrorAutoRetries(t *testing.T) {
 		t.Errorf("after retry: retryable=%v status=%+v", a.syncRetryable, a.syncStatus)
 	}
 }
+
+func TestTUIAutoPullsMCPChangesWhenClean(t *testing.T) {
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+	t.Setenv("FINMGMT_SERVER_URL", "")
+	t.Setenv("FINMGMT_SERVER_TOKEN", "")
+	t.Setenv("FINMGMT_DEVICE", "")
+	srv, err := server.New(server.Config{
+		DBPath: filepath.Join(t.TempDir(), "mirror.db"), Token: "tok", Version: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	a := testApp(t)
+	if err := syncer.SaveConfig(syncer.Config{URL: ts.URL, Token: "tok", Device: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := syncer.NewManager(a.store.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = New(a.store, WithSync(mgr))
+	m, _ := a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a = m.(App)
+	m, cmd := a.Update(key("ctrl+s"))
+	a = m.(App)
+	m, _ = a.Update(syncDoneFromCmd(t, cmd))
+	a = m.(App)
+	if a.syncStatus.Revision != 1 || srv.Status().Revision != 1 {
+		t.Fatalf("initial sync revision = local %d server %d", a.syncStatus.Revision, srv.Status().Revision)
+	}
+
+	// MCP changes the server while the desktop app is clean (no local edits).
+	date := time.Now().Format("2006-01-02")
+	payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_transaction","arguments":{"account":"Cash","amount":"7.00","description":"Live MCP","date":"` + date + `"}}}`
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP write HTTP %d", resp.StatusCode)
+	}
+	if srv.Status().Revision != 2 {
+		t.Fatalf("server revision after MCP write = %d, want 2", srv.Status().Revision)
+	}
+
+	// With no local dirty state, the periodic tick must probe the server and
+	// pull the MCP change automatically.
+	m, cmd = a.Update(syncTickMsg{})
+	a = m.(App)
+	if !a.syncProbing {
+		t.Fatal("clean tick should start a server probe")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) == 0 {
+		t.Fatalf("tick command = %T, want tea.BatchMsg", cmd())
+	}
+	probeMsg := batch[0]()
+	pm, ok := probeMsg.(syncProbeMsg)
+	if !ok || !pm.pending || pm.err != nil {
+		t.Fatalf("probe msg = %#v, want pending", probeMsg)
+	}
+	m, pushCmd := a.Update(pm)
+	a = m.(App)
+	if !a.syncInFlight || pushCmd == nil {
+		t.Fatal("pending server change should trigger a sync")
+	}
+	done := syncDoneFromCmd(t, pushCmd)
+	if done.err != nil {
+		t.Fatalf("auto pull sync failed: %v", done.err)
+	}
+	if done.status.Applied != 1 {
+		t.Errorf("applied = %d, want 1", done.status.Applied)
+	}
+	m, _ = a.Update(done)
+	a = m.(App)
+	if a.syncStatus.Revision != 3 || srv.Status().Revision != 3 || a.syncOffline || a.syncConflict {
+		t.Errorf("after auto pull: local=%+v server rev=%d", a.syncStatus, srv.Status().Revision)
+	}
+	a = send(t, a, "2")
+	if out := a.View(); !strings.Contains(out, "Live MCP") {
+		t.Errorf("TUI did not refresh with pulled MCP change:\n%s", out)
+	}
+
+	// A clean probe with no server changes should not push or bump revisions.
+	m, cmd = a.Update(syncTickMsg{})
+	a = m.(App)
+	batch, ok = cmd().(tea.BatchMsg)
+	if !ok || len(batch) == 0 {
+		t.Fatalf("clean tick command = %T", cmd())
+	}
+	pm, ok = batch[0]().(syncProbeMsg)
+	if !ok || pm.pending || pm.err != nil {
+		t.Fatalf("expected clean probe, got %#v", pm)
+	}
+	m, extra := a.Update(pm)
+	a = m.(App)
+	if extra != nil || a.syncInFlight {
+		t.Error("clean probe should not start a sync")
+	}
+	if srv.Status().Revision != 3 {
+		t.Errorf("clean probe changed server revision to %d", srv.Status().Revision)
+	}
+}

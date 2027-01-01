@@ -176,6 +176,15 @@ func (m *Manager) Push(ctx context.Context, force bool) (Status, error) {
 			}
 			appliedTotal += n
 		}
+		if changes.Revision == m.state.Revision {
+			dirty, err := m.dirtyLocked()
+			if err != nil {
+				return m.errorStatusLocked(err), err
+			}
+			if !dirty {
+				return m.statusLocked(), nil
+			}
+		}
 		st, err := m.pushSnapshotLocked(ctx, changes.Revision, false, appliedTotal)
 		if err == nil {
 			return st, nil
@@ -228,6 +237,30 @@ func (m *Manager) errorStatusLocked(err error) Status {
 	}
 	st.Detail = err.Error()
 	return st
+}
+
+// HasPendingRemote reports whether the server has changes this client can
+// pull (MCP operations, or a snapshot reset that needs conflict handling).
+func (m *Manager) HasPendingRemote(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.cfg.Configured() {
+		return false, errors.New("sync is not configured")
+	}
+	if m.clientErr != nil {
+		return false, m.clientErr
+	}
+	changes, err := m.client.Changes(ctx, m.state.Revision)
+	if err != nil {
+		return false, err
+	}
+	if changes.Reset || changes.Revision > m.state.Revision {
+		return true, nil
+	}
+	if changes.Revision < m.state.Revision {
+		return true, nil
+	}
+	return false, nil
 }
 
 // RemoteStatus queries the configured server's current revision.

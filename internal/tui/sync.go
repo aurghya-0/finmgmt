@@ -25,6 +25,11 @@ type syncDoneMsg struct {
 	manual bool
 }
 
+type syncProbeMsg struct {
+	pending bool
+	err     error
+}
+
 func (a App) startSyncLoop() tea.Cmd {
 	if a.syncMgr == nil || !a.syncMgr.Enabled() {
 		return nil
@@ -106,10 +111,38 @@ func (a App) handleSyncTick() (tea.Model, tea.Cmd) {
 				cmds = append(cmds, a.pendingCmd)
 				a.pendingCmd = nil
 			}
+		} else if !a.syncProbing {
+			a.syncProbing = true
+			mgr := a.syncMgr
+			cmds = append(cmds, func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				pending, err := mgr.HasPendingRemote(ctx)
+				return syncProbeMsg{pending: pending, err: err}
+			})
 		}
 	}
 	cmds = append(cmds, tea.Tick(syncPollInterval, func(time.Time) tea.Msg { return syncTickMsg{} }))
 	return a, tea.Batch(cmds...)
+}
+
+func (a App) handleSyncProbe(msg syncProbeMsg) (tea.Model, tea.Cmd) {
+	a.syncProbing = false
+	if msg.err != nil {
+		// A clean client with no pending writes should not flash an error badge
+		// just because the server is briefly unreachable; the next tick will
+		// probe again.
+		return a, nil
+	}
+	if !msg.pending || a.syncInFlight || a.syncConflict {
+		return a, nil
+	}
+	if err := a.triggerSync(false); err != nil {
+		return a, nil
+	}
+	cmd := a.pendingCmd
+	a.pendingCmd = nil
+	return a, cmd
 }
 
 func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {

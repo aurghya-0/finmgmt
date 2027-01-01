@@ -52,7 +52,7 @@
 
 **Remote & AI (optional)**
 
-- **Self-hosted sync**: push your SQLite database to a VPS, with immediate auto-sync after each saved entry, an offline queue that retries when online, and a sync status badge in the TUI bottom bar
+- **Self-hosted two-way sync**: push local edits immediately, pull MCP changes automatically, queue offline edits until online, and track state in the TUI bottom bar
 - **Read-only web dashboard**: browse net worth, accounts, transactions, budgets, goals, bills and friends from any browser
 - **MCP endpoint**: the hosted web server exposes MCP tools at `/mcp` so AI clients can query and update your synced finances, with changes syncing back to the desktop app
 
@@ -314,7 +314,7 @@ Long reports paginate automatically, with the table header repeated on every pag
 
 - A push takes a consistent snapshot with SQLite `VACUUM INTO` and uploads it. A trigger-maintained generation counter makes detecting local changes cheap.
 - The server validates the snapshot, migrates it if needed, atomically swaps its mirror and increments its revision. The web dashboard and hosted MCP query that mirror.
-- MCP write tools (transactions and goals) update the mirror, bump the server revision and append an operation to the server's operation log. Transactions and goals carry stable UUIDs, so clients can apply those operations locally without relying on auto-increment IDs that might differ between devices.
+- MCP write tools (transactions and goals) update the mirror, bump the server revision and append an operation to the server's operation log. Transactions and goals carry stable UUIDs, so clients can apply those operations locally without relying on auto-increment IDs that might differ between devices. Desktop clients poll for these operations even when they have no local edits, so server-side MCP updates appear automatically.
 - Each sync starts by asking `GET /api/v1/changes?since=REV`. Any server MCP operations are applied to the local database; then the client snapshots the merged database and uploads it. The merged push replaces the previous operation log for that revision. A local edit made while offline and an MCP write made online are both preserved.
 - Each client records the last synced revision and generation in `~/finmgmt/sync-state.json`; connection settings live in `~/finmgmt/sync.json` (owner-only, never included in the snapshot).
 - Pushes carry the last synced revision. If a different client replaced the server snapshot (or the server is otherwise at a non-mergeable revision), uploads return a conflict instead of silently overwriting; use `finmgmt sync now` to merge MCP operations, or `sync push -force` / `sync pull -force` to resolve real conflicts explicitly. A pull saves the previous database to `~/finmgmt/backups/pre-restore-*.db`.
@@ -329,7 +329,7 @@ finmgmt sync status          # local and remote revision, up-to-date check
 finmgmt sync now             # merge MCP changes / push if needed, pull if safe
 ```
 
-Open the TUI afterwards: every saved entry is pushed immediately and the bottom bar shows `● synced 14:03` (or unsynced/offline queued/conflict/error). If you go offline, entries are saved locally and queued; the next successful connection (or next TUI launch with pending changes) syncs them. When the server has MCP operations, the next sync applies them locally and refreshes the screen. `ctrl+s` retries immediately. To restore a new device from the server, run `finmgmt sync pull`.
+Open the TUI afterwards: every saved entry is pushed immediately and the bottom bar shows `● synced 14:03` (or unsynced/offline queued/conflict/error). If you go offline, entries are saved locally and queued; the next successful connection (or next TUI launch with pending changes) syncs them. While the local database is clean the TUI also checks the server on every sync tick, so MCP writes made on the VPS are pulled, applied locally and reflected on screen within a few seconds automatically. `ctrl+s` syncs immediately. To restore a new device from the server, run `finmgmt sync pull`.
 
 **Host on a VPS**
 

@@ -85,6 +85,7 @@ type App struct {
 	syncConflict   bool
 	syncOffline    bool
 	syncRetryable  bool
+	syncProbing    bool
 	syncErr        string
 	syncRetryAfter time.Time
 	syncBackoff    time.Duration
@@ -213,6 +214,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handleSyncTick()
 	case syncDoneMsg:
 		return a.handleSyncDone(msg)
+	case syncProbeMsg:
+		return a.handleSyncProbe(msg)
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
 		return a, nil
