@@ -3,7 +3,7 @@ package server
 // layoutTemplate is shared by every HTML page. Styling is embedded so the
 // hosted dashboard works without external assets or network access.
 const layoutTemplate = `{{define "layout"}}<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="{{.Theme}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,7 +11,7 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
 <title>{{.Title}} · finmgmt</title>
 <style>
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f6f4ef;
   --surface: #fffdf9;
   --surface-2: #efede6;
@@ -24,10 +24,10 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
   --neg: #b43b31;
   --warn: #9a640f;
   --radius: 14px;
-  --shadow: 0 1px 0 rgba(31,35,32,.04), 0 10px 30px -24px rgba(31,35,32,.35);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
     --bg: #121513;
     --surface: #1a1f1b;
     --surface-2: #222923;
@@ -39,19 +39,35 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
     --pos: #6bc79a;
     --neg: #ef8d81;
     --warn: #e3b264;
-    --shadow: 0 1px 0 rgba(0,0,0,.2), 0 14px 40px -28px rgba(0,0,0,.8);
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121513;
+  --surface: #1a1f1b;
+  --surface-2: #222923;
+  --ink: #e9ece5;
+  --muted: #9aa298;
+  --line: #303932;
+  --accent: #6bc79a;
+  --accent-soft: #1d3528;
+  --pos: #6bc79a;
+  --neg: #ef8d81;
+  --warn: #e3b264;
+}
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line) transparent; }
+:root { accent-color: var(--accent); }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
+  caret-color: var(--accent);
   font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-variant-numeric: tabular-nums;
 }
-a { color: inherit; }
+::selection { background: var(--accent-soft); color: var(--ink); }
+a { color: inherit; text-underline-offset: 3px; }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px 42px; }
 header.top {
   display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
@@ -71,6 +87,16 @@ nav a, nav button {
 nav a:hover, nav button:hover { color: var(--ink); background: var(--surface-2); }
 nav a.active { color: var(--ink); background: var(--surface-2); font-weight: 600; }
 nav form { margin: 0; display: inline; }
+.theme-switch {
+  display: inline-flex; align-items: center; gap: 1px; padding: 2px; margin-left: 4px;
+  border: 1px solid var(--line); border-radius: 99px;
+}
+.theme-switch button {
+  font: inherit; font-size: 11px; line-height: 1; padding: 5px 8px; min-height: 0;
+  border: 0; border-radius: 99px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.theme-switch button:hover { color: var(--ink); background: transparent; }
+.theme-switch button.active { background: var(--surface-2); color: var(--ink); font-weight: 650; }
 h1 { font: 600 27px/1.2 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: -.01em; margin: 0 0 4px; }
 h2 { font-size: 14px; font-weight: 650; letter-spacing: .01em; margin: 0; }
 .sub { color: var(--muted); margin: 0 0 20px; }
@@ -80,7 +106,7 @@ h2 { font-size: 14px; font-weight: 650; letter-spacing: .01em; margin: 0; }
 .cards.three { grid-template-columns: repeat(3, 1fr); }
 .card {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 17px 18px; box-shadow: var(--shadow); min-width: 0;
+  padding: 17px 18px; min-width: 0;
 }
 .card.hero { background: linear-gradient(135deg, var(--surface), var(--accent-soft)); }
 .metric { font-size: 26px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; margin: 2px 0 3px; }
@@ -90,6 +116,7 @@ h2 { font-size: 14px; font-weight: 650; letter-spacing: .01em; margin: 0; }
 .neg { color: var(--neg); }
 .warn { color: var(--warn); }
 .grid2 { display: grid; grid-template-columns: 1.15fr .85fr; gap: 14px; align-items: start; }
+.grid2 > *, .charts-grid > * { min-width: 0; }
 .panel { margin-bottom: 14px; }
 .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .panel-head a { color: var(--accent); text-decoration: none; font-size: 13px; font-weight: 600; }
@@ -123,10 +150,36 @@ progress.over::-moz-progress-bar { background: var(--neg); }
 .kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .kv:first-child { border-top: 0; padding-top: 0; }
 .empty { color: var(--muted); font-size: 14px; padding: 10px 0 4px; margin: 0; }
+.delta { margin: 5px 0 0; font-size: 13px; font-weight: 650; }
+.composition { display: flex; height: 6px; margin-top: 11px; border-radius: 99px; overflow: hidden; background: var(--surface-2); }
+.composition .assets { background: var(--accent); }
+.composition .liabilities { background: var(--neg); opacity: .82; }
+.charts-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 14px; margin-bottom: 14px; align-items: stretch; }
+.charts-grid .card { display: flex; flex-direction: column; margin-bottom: 0; }
+.charts-grid .panel-head { align-items: center; }
+.chart-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin; }
+.tx-table td:first-child, .tx-table td:last-child { white-space: nowrap; }
+.chart { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-axis { fill: var(--muted); font-size: 10.5px; font-family: inherit; }
+.chart-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.chart-area { fill: url(#nwFill); }
+.chart-dot { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+.chart-dot-last { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+.chart-bar-in { fill: var(--accent); }
+.chart-bar-out { fill: var(--neg); opacity: .82; }
+.chart-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.chart-legend .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+.chart-legend .swatch.in { background: var(--accent); }
+.chart-legend .swatch.out { background: var(--neg); }
+.chart-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.chart-note .pos, .chart-note .neg { font-weight: 650; }
+tbody tr td { transition: background-color 160ms ease; }
+tbody tr:hover td { background: var(--surface-2); }
 .filters {
   display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 16px;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 13px 14px; box-shadow: var(--shadow);
+  padding: 13px 14px;
 }
 .field { display: grid; gap: 4px; min-width: 130px; flex: 1; }
 .field label { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
@@ -138,7 +191,13 @@ button.btn { background: var(--accent); color: #fff; border-color: transparent; 
 button.btn:hover { filter: brightness(1.06); }
 @media (prefers-color-scheme: dark) { button.btn { color: #101611; } }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.alert { background: var(--surface-2); border: 1px solid var(--line); border-left: 4px solid var(--warn); padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
+.alert {
+  background: var(--surface-2);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  border: 1px solid var(--line);
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+  padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; font-size: 14px;
+}
 footer {
   margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line);
   display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -152,13 +211,20 @@ footer {
 @media (max-width: 860px) {
   .cards, .cards.four, .cards.three { grid-template-columns: 1fr 1fr; }
   .cards .hero { grid-column: 1 / -1; }
-  .grid2 { grid-template-columns: 1fr; }
+  .grid2, .charts-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
   .wrap { padding: 0 14px 30px; }
   .cards, .cards.four, .cards.three { grid-template-columns: 1fr; }
   .metric { font-size: 23px; }
   nav { margin-left: 0; width: 100%; }
+  .chart-axis { font-size: 15px; }
+}
+@media (max-width: 620px) {
+  .tx-recent { min-width: 0; width: 100%; }
+  .tx-recent .col-meta { display: none; }
+  .tx-recent th, .tx-recent td { padding-left: 4px; padding-right: 4px; }
+  .tx-table:not(.tx-recent) { min-width: 500px; }
 }
 </style>
 </head>
@@ -171,6 +237,12 @@ footer {
     <a href="/" class="{{if eq .Page "dashboard"}}active{{end}}">Overview</a>
     <a href="/transactions" class="{{if eq .Page "transactions"}}active{{end}}">Transactions</a>
     <a href="/friends" class="{{if eq .Page "friends"}}active{{end}}">Friends</a>
+    <form class="theme-switch" method="post" action="/theme" aria-label="Theme">
+      <input type="hidden" name="next" value="{{.NextPath}}">
+      <button type="submit" name="theme" value="auto" class="{{if eq .Theme "auto"}}active{{end}}" aria-pressed="{{if eq .Theme "auto"}}true{{else}}false{{end}}">Auto</button>
+      <button type="submit" name="theme" value="light" class="{{if eq .Theme "light"}}active{{end}}" aria-pressed="{{if eq .Theme "light"}}true{{else}}false{{end}}">Light</button>
+      <button type="submit" name="theme" value="dark" class="{{if eq .Theme "dark"}}active{{end}}" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">Dark</button>
+    </form>
     {{if .AuthEnabled}}<form method="post" action="/logout"><button type="submit">Sign out</button></form>{{end}}
   </nav>
 </header>
@@ -198,6 +270,13 @@ const dashboardPage = `{{define "content"}}
       <p class="eyebrow">Net worth</p>
       <div class="metric">{{.NetWorth}}</div>
       <p class="note">Assets {{.Assets}} · Liabilities {{.Liabilities}}</p>
+      {{if .NetWorthChange}}<p class="delta {{.NetWorthClass}}">{{.NetWorthChange}}</p>{{end}}
+      {{if .HasComposition}}
+      <div class="composition" role="img" aria-label="Assets {{.Assets}} and liabilities {{.Liabilities}}">
+        <span class="assets" style="width: {{.AssetPct}}%"></span>
+        <span class="liabilities" style="width: {{.LiabilityPct}}%"></span>
+      </div>
+      {{end}}
     </div>
     <div class="card">
       <p class="eyebrow">Income · {{.MonthLabel}}</p>
@@ -208,6 +287,27 @@ const dashboardPage = `{{define "content"}}
       <p class="eyebrow">Spending · {{.MonthLabel}}</p>
       <div class="metric small">{{.Expenses}}</div>
       <p class="note">Net <span class="{{.NetClass}}">{{.Net}}</span>{{if .HasIncome}} · Savings {{.SavingsRate}}%{{end}}</p>
+    </div>
+  </section>
+
+  <section class="charts-grid" aria-label="Trends">
+    <div class="card panel">
+      <div class="panel-head">
+        <h2>Net worth</h2>
+        <span class="muted">{{.NetWorthRange}}</span>
+      </div>
+      <div class="chart-wrap">{{.NetWorthChart}}</div>
+    </div>
+    <div class="card panel">
+      <div class="panel-head">
+        <h2>Cash flow</h2>
+        <div class="chart-legend" aria-label="Legend">
+          <span><span class="swatch in"></span>Income</span>
+          <span><span class="swatch out"></span>Spending</span>
+        </div>
+      </div>
+      <div class="chart-wrap">{{.CashFlowChart}}</div>
+      {{if .HasCashFlow}}<p class="chart-note">6-month net <span class="{{.CashFlowClass}}">{{.CashFlowNet}}</span> · In {{.CashFlowIncome}} · Out {{.CashFlowExpenses}}</p>{{end}}
     </div>
   </section>
 
@@ -243,14 +343,14 @@ const dashboardPage = `{{define "content"}}
         </div>
         {{if .Recent}}
         <div class="table-wrap">
-        <table>
-          <thead><tr><th>Date</th><th>Description</th><th>Account</th><th class="num">Amount</th></tr></thead>
+        <table class="tx-table tx-recent">
+          <thead><tr><th>Date</th><th>Description</th><th class="col-meta">Account</th><th class="num">Amount</th></tr></thead>
           <tbody>
           {{range .Recent}}
             <tr>
               <td class="muted">{{.Date}}</td>
               <td class="strong">{{.Description}}{{range .Tags}}<span class="tag">{{.}}</span>{{end}}</td>
-              <td class="muted">{{.Account}}{{if .Category}} · {{.Category}}{{end}}</td>
+              <td class="muted col-meta">{{.Account}}{{if .Category}} · {{.Category}}{{end}}</td>
               <td class="num {{if .Inbound}}pos{{end}}">{{.Amount}}</td>
             </tr>
           {{end}}
@@ -269,7 +369,7 @@ const dashboardPage = `{{define "content"}}
           {{range .Spending}}
           <div class="bar-row">
             <span>{{.Name}}</span>
-            <progress max="100" value="{{.Width}}"></progress>
+            <progress max="100" value="{{.Width}}" aria-label="{{.Name}} share"></progress>
             <span><strong>{{.Total}}</strong> <span class="muted">{{.Share}}</span></span>
           </div>
           {{end}}
@@ -299,7 +399,7 @@ const dashboardPage = `{{define "content"}}
               <span><strong>{{.Category}}</strong>{{if .Rollover}} <span class="tag">rollover</span>{{end}}</span>
               <span class="muted">{{.Spent}} / {{.Available}}</span>
             </div>
-            <progress max="100" value="{{.Width}}"{{if .Over}} class="over"{{end}}></progress>
+            <progress max="100" value="{{.Width}}" aria-label="{{.Category}} budget"{{if .Over}} class="over"{{end}}></progress>
             <div class="note" style="margin-top:4px">{{if .Over}}Over by <span class="neg">{{.Remaining}}</span>{{else}}Left {{.Remaining}}{{end}}</div>
           </div>
           {{end}}
@@ -315,7 +415,7 @@ const dashboardPage = `{{define "content"}}
               <span><strong>{{.Name}}</strong>{{if .Due}} <span class="muted">· {{.Due}}</span>{{end}}</span>
               <span class="muted">{{.Saved}} / {{.Target}}</span>
             </div>
-            <progress max="100" value="{{.Width}}"></progress>
+            <progress max="100" value="{{.Width}}" aria-label="{{.Name}} progress"></progress>
           </div>
           {{end}}
         {{else}}<p class="empty">No savings goals yet.</p>{{end}}
@@ -375,7 +475,7 @@ const transactionsPage = `{{define "content"}}
     </div>
     {{if .Transactions}}
     <div class="table-wrap">
-    <table>
+    <table class="tx-table">
       <thead><tr><th>Date</th><th>Description</th><th>Account</th><th>Category</th><th class="num">Amount</th></tr></thead>
       <tbody>
       {{range .Transactions}}

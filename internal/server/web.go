@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -47,6 +48,8 @@ type baseData struct {
 	Page         string
 	Title        string
 	AuthEnabled  bool
+	Theme        string
+	NextPath     string
 	Meta         syncapi.Status
 	MetaUpdated  string
 	MetaRevision string
@@ -119,27 +122,40 @@ type partnerRow struct {
 
 type dashboardData struct {
 	baseData
-	Month       string
-	MonthLabel  string
-	NetWorth    string
-	Assets      string
-	Liabilities string
-	Income      string
-	Expenses    string
-	Net         string
-	NetClass    string
-	SavingsRate int
-	HasIncome   bool
-	Accounts    []accountRow
-	Spending    []categoryRow
-	Budgets     []budgetRow
-	Goals       []goalRow
-	Bills       []billRow
-	Recent      []transactionRow
-	Receivable  string
-	Payable     string
-	FriendsNet  string
-	HasFriends  bool
+	Month            string
+	MonthLabel       string
+	NetWorth         string
+	Assets           string
+	Liabilities      string
+	Income           string
+	Expenses         string
+	Net              string
+	NetClass         string
+	SavingsRate      int
+	HasIncome        bool
+	NetWorthChange   string
+	NetWorthClass    string
+	HasComposition   bool
+	AssetPct         int
+	LiabilityPct     int
+	NetWorthChart    template.HTML
+	NetWorthRange    string
+	CashFlowChart    template.HTML
+	HasCashFlow      bool
+	CashFlowNet      string
+	CashFlowClass    string
+	CashFlowIncome   string
+	CashFlowExpenses string
+	Accounts         []accountRow
+	Spending         []categoryRow
+	Budgets          []budgetRow
+	Goals            []goalRow
+	Bills            []billRow
+	Recent           []transactionRow
+	Receivable       string
+	Payable          string
+	FriendsNet       string
+	HasFriends       bool
 }
 
 type transactionsData struct {
@@ -175,15 +191,30 @@ type loginData struct {
 	Error       string
 	Next        string
 	AuthEnabled bool
+	Theme       string
 	Meta        syncapi.Status
 }
 
-func (s *Server) base(page, title string) baseData {
+const themeCookie = "finmgmt_theme"
+
+func themeFromRequest(r *http.Request) string {
+	if c, err := r.Cookie(themeCookie); err == nil {
+		switch c.Value {
+		case "auto", "light", "dark":
+			return c.Value
+		}
+	}
+	return "auto"
+}
+
+func (s *Server) base(r *http.Request, page, title, nextPath string) baseData {
 	status := s.Status()
 	return baseData{
 		Page:         page,
 		Title:        title,
 		AuthEnabled:  s.authEnabled(),
+		Theme:        themeFromRequest(r),
+		NextPath:     nextPath,
 		Meta:         status,
 		MetaUpdated:  formatServerTime(status),
 		MetaRevision: formatRevision(status),
@@ -241,7 +272,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	status := s.Status()
 	now := time.Now()
 	month := now.Format("2006-01")
-	data := dashboardData{baseData: s.base("dashboard", "Overview"), Month: month}
+	data := dashboardData{baseData: s.base(r, "dashboard", "Overview", r.URL.RequestURI()), Month: month}
 	if label, err := time.Parse("2006-01", month); err == nil {
 		data.MonthLabel = label.Format("January 2006")
 	}
@@ -260,7 +291,70 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Assets = money.Format(assets, sym)
 		data.Liabilities = money.Format(liabilities, sym)
-		data.NetWorth = money.Format(assets-liabilities, sym)
+		currentWorth := assets - liabilities
+		data.NetWorth = money.Format(currentWorth, sym)
+
+		if total := assets + liabilities; total > 0 {
+			data.HasComposition = true
+			assetPct := int(math.Round(float64(assets) / float64(total) * 100))
+			liabilityPct := 100 - assetPct
+			if assets > 0 && assetPct == 0 {
+				assetPct = 1
+				liabilityPct = 99
+			}
+			if liabilities > 0 && liabilityPct == 0 {
+				liabilityPct = 1
+				assetPct = 99
+			}
+			data.AssetPct = assetPct
+			data.LiabilityPct = liabilityPct
+		}
+
+		worthHistory, err := st.NetWorthHistory(month, 12)
+		if err != nil {
+			return err
+		}
+		data.NetWorthChart = renderNetWorthChart(worthHistory, sym, data.MonthLabel)
+		data.NetWorthRange = netWorthRangeLabel(12, data.MonthLabel)
+		data.NetWorthClass = "muted"
+		if len(worthHistory) >= 2 {
+			delta := currentWorth - worthHistory[len(worthHistory)-2].Worth
+			switch {
+			case delta > 0:
+				data.NetWorthChange = "+" + money.Format(delta, sym) + " vs last month"
+				data.NetWorthClass = "pos"
+			case delta < 0:
+				data.NetWorthChange = money.Format(delta, sym) + " vs last month"
+				data.NetWorthClass = "neg"
+			default:
+				data.NetWorthChange = "No change vs last month"
+			}
+		}
+
+		flow, err := st.MonthlyTotals(6, month)
+		if err != nil {
+			return err
+		}
+		data.CashFlowChart = renderCashFlowChart(flow, sym)
+		var flowIn, flowOut int64
+		for _, m := range flow {
+			flowIn += m.Income
+			flowOut += m.Expense
+		}
+		if flowIn > 0 || flowOut > 0 {
+			data.HasCashFlow = true
+			flowNet := flowIn - flowOut
+			data.CashFlowNet = money.Format(flowNet, sym)
+			data.CashFlowClass = "muted"
+			if flowNet > 0 {
+				data.CashFlowNet = "+" + data.CashFlowNet
+				data.CashFlowClass = "pos"
+			} else if flowNet < 0 {
+				data.CashFlowClass = "neg"
+			}
+			data.CashFlowIncome = money.Format(flowIn, sym)
+			data.CashFlowExpenses = money.Format(flowOut, sym)
+		}
 
 		summary, err := st.MonthSummary(month)
 		if err != nil {
@@ -433,7 +527,7 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 		direction = ""
 	}
 	data := transactionsData{
-		baseData: s.base("transactions", "Transactions"),
+		baseData: s.base(r, "transactions", "Transactions", r.URL.RequestURI()),
 		Query:    search, Month: month, Direction: direction, SelectedAcct: accountSel,
 	}
 	if month != "" {
@@ -503,7 +597,7 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFriends(w http.ResponseWriter, r *http.Request) {
 	status := s.Status()
-	data := friendsData{baseData: s.base("friends", "Friends & splits")}
+	data := friendsData{baseData: s.base(r, "friends", "Friends & splits", "/friends")}
 	err := s.queryStore(func(st *store.Store) error {
 		display := st.DisplayCurrency()
 		sym := money.Symbol(display)
@@ -558,7 +652,8 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 	}
 	renderPage(w, http.StatusOK, s.webTemplate.login, loginData{
 		Page: "login", Title: "Sign in", AuthEnabled: true,
-		Next: safeNext(r.URL.Query().Get("next")),
+		Theme: themeFromRequest(r),
+		Next:  safeNext(r.URL.Query().Get("next")),
 	})
 }
 
@@ -577,6 +672,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenMatches(token) {
 		renderPage(w, http.StatusUnauthorized, s.webTemplate.login, loginData{
 			Page: "login", Title: "Sign in", AuthEnabled: true,
+			Theme: themeFromRequest(r),
 			Error: "That token is not valid.", Next: next,
 		})
 		return
@@ -595,4 +691,27 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r), MaxAge: -1,
 	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// handleTheme stores the Auto/Light/Dark appearance preference and returns
+// to the page the switch was submitted from.
+func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid theme request", http.StatusBadRequest)
+		return
+	}
+	theme := strings.TrimSpace(r.FormValue("theme"))
+	switch theme {
+	case "auto", "light", "dark":
+	default:
+		http.Error(w, "theme must be auto, light or dark", http.StatusBadRequest)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: themeCookie, Value: theme, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r),
+		MaxAge: 365 * 24 * 60 * 60,
+	})
+	http.Redirect(w, r, safeNext(r.FormValue("next")), http.StatusSeeOther)
 }

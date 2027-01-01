@@ -201,6 +201,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /login", s.handleLoginGet)
 	mux.HandleFunc("POST /login", s.handleLoginPost)
 	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("POST /theme", s.handleTheme)
 
 	mux.Handle("GET "+syncapi.PathStatus, s.requireAPIAuth(http.HandlerFunc(s.handleStatus)))
 	mux.Handle("GET "+syncapi.PathChanges, s.requireAPIAuth(http.HandlerFunc(s.handleChanges)))

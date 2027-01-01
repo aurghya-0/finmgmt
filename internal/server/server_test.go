@@ -193,6 +193,14 @@ func TestServerAuthDashboardAndWebPages(t *testing.T) {
 	if !strings.Contains(body, "revision 1") || !strings.Contains(body, "laptop") {
 		t.Errorf("dashboard missing sync metadata:\n%s", body[:min(len(body), 400)])
 	}
+	for _, want := range []string{"charts-grid", "<svg", "chart-line", "Cash flow", "Net worth", "composition"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing chart element %q", want)
+		}
+	}
+	if strings.Contains(body, "ZgotmplZ") || strings.Contains(body, "zgotmplz") {
+		t.Error("dashboard contains sanitized template placeholder ZgotmplZ")
+	}
 
 	resp = doReq(t, http.MethodGet, ts.URL+"/transactions?q=Coffee&direction=out", nil, authHeader())
 	if resp.StatusCode != http.StatusOK {
@@ -702,5 +710,81 @@ func TestServerOpsPersistAcrossRestartAndApply(t *testing.T) {
 	}
 	if srv2.Status().SnapshotRevision != 2 || srv2.Status().Revision != 2 {
 		t.Errorf("server after client sync = %+v", srv2.Status())
+	}
+}
+
+func TestThemeSwitchCookie(t *testing.T) {
+	_, ts := testServer(t, "")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	resp, err := client.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := html.UnescapeString(readBody(t, resp))
+	if !strings.Contains(body, `<html lang="en" data-theme="auto">`) {
+		t.Errorf("default theme should be auto")
+	}
+	for _, want := range []string{"theme-switch", `name="theme" value="light"`, `name="theme" value="dark"`, `aria-pressed="true">Auto<`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("theme switch missing %q", want)
+		}
+	}
+
+	// An explicit cookie selects the theme server-side.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	req.AddCookie(&http.Cookie{Name: "finmgmt_theme", Value: "light"})
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := readBody(t, resp); !strings.Contains(body, `<html lang="en" data-theme="light">`) {
+		t.Error("light cookie did not set data-theme=light")
+	}
+
+	// POST /theme stores the choice and redirects back safely.
+	form := url.Values{"theme": {"dark"}, "next": {"/transactions?month=2027-01"}}.Encode()
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/theme", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/transactions?month=2027-01" {
+		t.Errorf("theme POST = %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	var theme *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "finmgmt_theme" {
+			theme = c
+		}
+	}
+	if theme == nil || theme.Value != "dark" || !theme.HttpOnly || theme.Path != "/" || theme.MaxAge <= 0 {
+		t.Errorf("theme cookie = %+v", theme)
+	}
+
+	// Unsafe next is normalized to "/" and invalid themes are rejected.
+	form = url.Values{"theme": {"light"}, "next": {"//evil.example"}}.Encode()
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/theme", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("Location") != "/" {
+		t.Errorf("unsafe next redirect = %q, want /", resp.Header.Get("Location"))
+	}
+	form = url.Values{"theme": {"neon"}}.Encode()
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/theme", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("invalid theme status = %d, want 400", resp.StatusCode)
 	}
 }
