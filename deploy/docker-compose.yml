@@ -1,7 +1,7 @@
 # Base stack: finmgmt server bound to loopback on the host.
 # Use deploy/docker-compose.caddy.yml as an extra -f file to bundle Caddy when
 # host ports 80/443 are free. If you already run a reverse proxy on 80/443,
-# run this base file only and proxy your domain to http://127.0.0.1:8787.
+# run this base file only and proxy your domain to http://127.0.0.1:${FINMGMT_PORT:-8787}.
 services:
   finmgmt:
     build:
@@ -12,7 +12,7 @@ services:
     environment:
       FINMGMT_SERVER_TOKEN: ${FINMGMT_SERVER_TOKEN:?set FINMGMT_SERVER_TOKEN in deploy/.env}
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:${FINMGMT_PORT:-8787}:8787"
     volumes:
       - finmgmt-data:/data
 
