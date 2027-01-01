@@ -201,6 +201,23 @@ func IsOffline(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
+// IsRetryable reports whether a sync failure may resolve on its own when the
+// server is upgraded, restarted or temporarily overloaded.
+func IsRetryable(err error) bool {
+	if IsOffline(err) {
+		return true
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		switch {
+		case httpErr.Code == http.StatusNotFound, httpErr.Code == http.StatusRequestTimeout,
+			httpErr.Code == http.StatusTooManyRequests, httpErr.Code >= 500:
+			return true
+		}
+	}
+	return false
+}
+
 func decodeHTTPError(resp *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var body syncapi.ErrorResponse

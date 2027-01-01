@@ -536,3 +536,97 @@ func TestTUIAppliesServerMCPChange(t *testing.T) {
 		t.Errorf("transaction screen should refresh with MCP change:\n%s", out)
 	}
 }
+
+func TestTransientHTTPErrorAutoRetries(t *testing.T) {
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+	t.Setenv("FINMGMT_SERVER_URL", "")
+	t.Setenv("FINMGMT_SERVER_TOKEN", "")
+	t.Setenv("FINMGMT_DEVICE", "")
+	srv, err := server.New(server.Config{
+		DBPath: filepath.Join(t.TempDir(), "mirror.db"), Token: "tok", Version: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	var fail atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "upgrading", http.StatusNotFound)
+			return
+		}
+		srv.Handler().ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	a := testApp(t)
+	if err := syncer.SaveConfig(syncer.Config{URL: ts.URL, Token: "tok", Device: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := syncer.NewManager(a.store.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = New(a.store, WithSync(mgr))
+	m, _ := a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a = m.(App)
+	m, cmd := a.Update(key("ctrl+s"))
+	a = m.(App)
+	m, _ = a.Update(syncDoneFromCmd(t, cmd))
+	a = m.(App)
+	if a.syncStatus.Revision != 1 {
+		t.Fatalf("initial sync revision = %d", a.syncStatus.Revision)
+	}
+
+	// Simulate an old/upgrading server returning 404: the TUI shows an error
+	// but keeps retrying with backoff instead of requiring manual ctrl+s.
+	acc, _ := a.store.AccountByName("Cash")
+	if _, err := a.store.AddTransaction(model.NewTransaction{
+		AccountID: acc.ID, Amount: 450, Direction: "out", Description: "Coffee", Date: "2027-03-15",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(true)
+	m, cmd = a.Update(key("ctrl+s"))
+	a = m.(App)
+	done := syncDoneFromCmd(t, cmd)
+	if done.err == nil {
+		t.Fatal("expected HTTP 404 sync error")
+	}
+	m, _ = a.Update(done)
+	a = m.(App)
+	if !a.syncRetryable || a.syncOffline || a.syncConflict {
+		t.Errorf("transient flags: retryable=%v offline=%v conflict=%v", a.syncRetryable, a.syncOffline, a.syncConflict)
+	}
+	if a.syncBackoff != syncRetryInitial || a.syncRetryAfter.IsZero() {
+		t.Errorf("retry backoff = %v retryAfter=%v", a.syncBackoff, a.syncRetryAfter)
+	}
+	if out := a.View(); !strings.Contains(out, "sync error") {
+		t.Errorf("view should show sync error badge:\n%s", out)
+	}
+
+	// Server comes back; the next tick after backoff retries and succeeds.
+	fail.Store(false)
+	a.syncRetryAfter = time.Time{}
+	m, tickCmd := a.Update(syncTickMsg{})
+	a = m.(App)
+	if !a.syncInFlight {
+		t.Fatal("tick should retry a transient sync error")
+	}
+	batch, ok := tickCmd().(tea.BatchMsg)
+	if !ok || len(batch) == 0 {
+		t.Fatalf("tick command = %T, want tea.BatchMsg", tickCmd)
+	}
+	done, ok = batch[0]().(syncDoneMsg)
+	if !ok {
+		t.Fatalf("batch[0] returned %T", batch[0]())
+	}
+	if done.err != nil {
+		t.Fatalf("retry failed: %v", done.err)
+	}
+	m, _ = a.Update(done)
+	a = m.(App)
+	if a.syncRetryable || a.syncStatus.State != "synced" || a.syncStatus.Revision != 2 {
+		t.Errorf("after retry: retryable=%v status=%+v", a.syncRetryable, a.syncStatus)
+	}
+}

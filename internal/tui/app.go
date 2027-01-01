@@ -84,6 +84,7 @@ type App struct {
 	syncInFlight   bool
 	syncConflict   bool
 	syncOffline    bool
+	syncRetryable  bool
 	syncErr        string
 	syncRetryAfter time.Time
 	syncBackoff    time.Duration

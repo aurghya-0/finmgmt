@@ -208,6 +208,24 @@ func TestSanitizeDevice(t *testing.T) {
 	}
 }
 
+func TestIsRetryable(t *testing.T) {
+	if IsRetryable(nil) {
+		t.Error("nil is not retryable")
+	}
+	if !IsRetryable(&HTTPError{Code: http.StatusNotFound}) || !IsRetryable(&HTTPError{Code: http.StatusServiceUnavailable}) || !IsRetryable(&HTTPError{Code: http.StatusTooManyRequests}) {
+		t.Error("404/429/503 should be retryable")
+	}
+	if IsRetryable(&HTTPError{Code: http.StatusUnauthorized}) || IsRetryable(&HTTPError{Code: http.StatusBadRequest}) {
+		t.Error("400/401 should not auto-retry")
+	}
+	if IsRetryable(&ConflictError{Status: syncapi.Status{Revision: 2}}) {
+		t.Error("conflict should not auto-retry")
+	}
+	if !IsRetryable(&url.Error{Op: "Get", URL: "https://x", Err: errors.New("connection refused")}) {
+		t.Error("network errors should be retryable")
+	}
+}
+
 func TestIsOffline(t *testing.T) {
 	if IsOffline(nil) {
 		t.Error("nil error is not offline")

@@ -63,10 +63,10 @@ func (a *App) autoSyncCmd() tea.Cmd {
 	if a.syncMgr == nil || !a.syncMgr.Enabled() || a.syncInFlight || a.syncConflict {
 		return nil
 	}
-	if a.syncOffline && clock().Before(a.syncRetryAfter) {
+	if a.syncRetryable && clock().Before(a.syncRetryAfter) {
 		return nil
 	}
-	if a.syncStatus.State == "error" && a.syncErr != "" && !a.syncOffline {
+	if a.syncErr != "" && !a.syncRetryable && !a.syncOffline {
 		return nil
 	}
 	dirty, err := a.syncMgr.Dirty()
@@ -87,10 +87,10 @@ func (a App) handleSyncTick() (tea.Model, tea.Cmd) {
 	}
 	var cmds []tea.Cmd
 	skip := a.syncInFlight || a.syncConflict
-	if a.syncOffline && clock().Before(a.syncRetryAfter) {
+	if a.syncRetryable && clock().Before(a.syncRetryAfter) {
 		skip = true
 	}
-	if a.syncStatus.State == "error" && a.syncErr != "" && !a.syncOffline {
+	if a.syncErr != "" && !a.syncRetryable && !a.syncOffline {
 		skip = true
 	}
 	if !skip {
@@ -122,21 +122,21 @@ func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
 		case errors.As(msg.err, &conflict):
 			a.syncConflict = true
 			a.syncOffline = false
+			a.syncRetryable = false
 		case syncer.IsOffline(msg.err):
 			a.syncConflict = false
 			a.syncOffline = true
-			if a.syncBackoff == 0 {
-				a.syncBackoff = syncRetryInitial
-			} else {
-				a.syncBackoff *= 2
-				if a.syncBackoff > syncRetryMax {
-					a.syncBackoff = syncRetryMax
-				}
-			}
-			a.syncRetryAfter = clock().Add(a.syncBackoff)
+			a.syncRetryable = true
+			advanceSyncBackoff(&a)
+		case syncer.IsRetryable(msg.err):
+			a.syncConflict = false
+			a.syncOffline = false
+			a.syncRetryable = true
+			advanceSyncBackoff(&a)
 		default:
 			a.syncConflict = false
 			a.syncOffline = false
+			a.syncRetryable = false
 		}
 		if msg.manual {
 			return a, a.setStatus("Sync failed: "+msg.err.Error(), true)
@@ -146,6 +146,7 @@ func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
 	a.syncErr = ""
 	a.syncConflict = false
 	a.syncOffline = false
+	a.syncRetryable = false
 	a.syncBackoff = 0
 	a.syncRetryAfter = time.Time{}
 	if msg.status.Applied > 0 {
@@ -191,4 +192,16 @@ func (a App) syncBadge() string {
 		return styleWarn.Render("● unsynced")
 	}
 	return styleMuted.Render("○ local only")
+}
+
+func advanceSyncBackoff(a *App) {
+	if a.syncBackoff == 0 {
+		a.syncBackoff = syncRetryInitial
+	} else {
+		a.syncBackoff *= 2
+		if a.syncBackoff > syncRetryMax {
+			a.syncBackoff = syncRetryMax
+		}
+	}
+	a.syncRetryAfter = clock().Add(a.syncBackoff)
 }
