@@ -10,3 +10,5 @@ finmgmt.exe
 *.db-wal
 coverage.out
 docs/screenshots
+.env
+deploy/.env

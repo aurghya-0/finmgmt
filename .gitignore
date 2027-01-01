@@ -8,3 +8,5 @@ coverage.out
 dist/
 .commandcode/
 .idea/
+
+deploy/.env

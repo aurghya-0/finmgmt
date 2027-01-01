@@ -1,0 +1,6 @@
+# Domain comes from FINMGMT_DOMAIN in deploy/.env (passed by docker-compose).
+# Caddy obtains and renews TLS certificates automatically.
+{$FINMGMT_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy finmgmt:8787
+}

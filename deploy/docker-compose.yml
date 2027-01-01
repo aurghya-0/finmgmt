@@ -1,5 +1,5 @@
-# Run from the repository root:
-#   FINMGMT_SERVER_TOKEN=$(openssl rand -hex 32) docker compose -f deploy/docker-compose.yml up -d --build
+# Self-contained stack: finmgmt server + Caddy for automatic HTTPS.
+# Easiest setup: sudo bash deploy/docker-setup.sh -d finance.example.com
 services:
   finmgmt:
     build:
@@ -8,11 +8,29 @@ services:
     image: finmgmt:local
     restart: unless-stopped
     environment:
-      FINMGMT_SERVER_TOKEN: ${FINMGMT_SERVER_TOKEN:?set FINMGMT_SERVER_TOKEN}
-    ports:
-      - "127.0.0.1:8787:8787"
+      FINMGMT_SERVER_TOKEN: ${FINMGMT_SERVER_TOKEN:?set FINMGMT_SERVER_TOKEN in deploy/.env}
+    expose:
+      - "8787"
     volumes:
       - finmgmt-data:/data
 
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - finmgmt
+    environment:
+      FINMGMT_DOMAIN: ${FINMGMT_DOMAIN:?set FINMGMT_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.docker:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
   finmgmt-data:
+  caddy-data:
+  caddy-config:

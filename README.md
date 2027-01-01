@@ -346,12 +346,28 @@ sudo cp deploy/Caddyfile /etc/caddy/Caddyfile  # set your domain
 sudo systemctl reload caddy
 ```
 
-With Docker Compose (from the repository root):
+**Docker one-command setup**
+
+On a fresh Linux VPS with DNS pointing at it and ports 22/80/443 open:
 
 ```sh
-export FINMGMT_SERVER_TOKEN=$(openssl rand -hex 32)
-docker compose -f deploy/docker-compose.yml up -d --build
+git clone https://github.com/aurghya-0/finmgmt /opt/finmgmt
+cd /opt/finmgmt
+sudo bash deploy/docker-setup.sh -d finance.example.com
 ```
+
+If Docker is not installed yet, add `--install-docker` (installs Docker from `get.docker.com`). The script generates a server token and writes it to `deploy/.env` (mode 600, gitignored), builds the server image, starts `finmgmt` plus Caddy for automatic HTTPS via `deploy/docker-compose.yml`, waits for `https://finance.example.com/healthz`, and prints the token plus ready-to-run client commands.
+
+Manage the stack with:
+
+```sh
+sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs -f
+sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env restart
+sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build   # after pulling updates
+sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env down
+```
+
+The mirror database lives in the `finmgmt-data` Docker volume. To set it up manually instead, write `FINMGMT_DOMAIN` and `FINMGMT_SERVER_TOKEN` into `deploy/.env` and run `docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build` from the repository root.
 
 The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with a sidecar `server.db.meta.json` for revision metadata, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The dashboard is read-only by design: edits happen in the CLI/TUI, so there is no server-side write path to merge back.
 
@@ -413,7 +429,7 @@ internal/
   syncer/     sync client, config/state and snapshot apply
   tui/        Bubble Tea interface
   version/    build metadata injected at release time
-deploy/       Dockerfile, docker-compose, systemd unit and Caddyfile
+deploy/       Dockerfile, compose stack, docker-setup.sh, systemd unit and Caddyfiles
 ```
 
 ## Development
