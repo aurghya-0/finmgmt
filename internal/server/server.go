@@ -45,11 +45,13 @@ type Server struct {
 	cfg      Config
 	dbPath   string
 	metaPath string
+	opsPath  string
 	logger   *log.Logger
 
 	mu   sync.RWMutex
 	st   *store.Store
 	meta syncapi.Status
+	ops  []syncapi.Op
 
 	mcp         *mcp.RPC
 	handler     http.Handler
@@ -94,6 +96,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:      cfg,
 		dbPath:   path,
 		metaPath: path + ".meta.json",
+		opsPath:  path + ".ops.json",
 		logger:   logger,
 	}
 	if data, err := os.ReadFile(s.metaPath); err == nil {
@@ -107,12 +110,25 @@ func New(cfg Config) (*Server, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read server metadata: %w", err)
 	}
+	opsLoaded := false
+	if data, err := os.ReadFile(s.opsPath); err == nil {
+		if err := json.Unmarshal(data, &s.ops); err != nil {
+			return nil, fmt.Errorf("read server operation log: %w", err)
+		}
+		opsLoaded = true
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read server operation log: %w", err)
+	}
+	if s.meta.SnapshotRevision == 0 && s.meta.Revision > 0 && !opsLoaded {
+		// Older server metadata only tracked full snapshots.
+		s.meta.SnapshotRevision = s.meta.Revision
+	}
 	st, err := openStore(path)
 	if err != nil {
 		return nil, err
 	}
 	s.st = st
-	s.mcp = mcp.NewRPC(s.queryStore, cfg.Version)
+	s.mcp = mcp.NewRPC(s.mcpStore, cfg.Version, s.recordMCPOp)
 	s.webTemplate, err = parseWebTemplates()
 	if err != nil {
 		st.Close()
@@ -159,6 +175,17 @@ func (s *Server) queryStore(fn func(*store.Store) error) error {
 	return fn(s.st)
 }
 
+// mcpStore runs a tool call under the exclusive lock so write tools can log
+// their operation atomically with the mirror change.
+func (s *Server) mcpStore(fn func(*store.Store) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st == nil {
+		return errors.New("server database is unavailable")
+	}
+	return fn(s.st)
+}
+
 // Status returns a copy of the mirror status with the current server time.
 func (s *Server) Status() syncapi.Status {
 	s.mu.RLock()
@@ -176,6 +203,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /logout", s.handleLogout)
 
 	mux.Handle("GET "+syncapi.PathStatus, s.requireAPIAuth(http.HandlerFunc(s.handleStatus)))
+	mux.Handle("GET "+syncapi.PathChanges, s.requireAPIAuth(http.HandlerFunc(s.handleChanges)))
 	mux.Handle("POST "+syncapi.PathSync, s.requireAPIAuth(http.HandlerFunc(s.handleSyncUpload)))
 	mux.Handle("GET "+syncapi.PathSnapshot, s.requireAPIAuth(http.HandlerFunc(s.handleSnapshot)))
 
@@ -203,6 +231,41 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Status())
+}
+
+func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
+	sinceRaw := strings.TrimSpace(r.URL.Query().Get("since"))
+	var since int64
+	if sinceRaw != "" {
+		parsed, err := strconv.ParseInt(sinceRaw, 10, 64)
+		if err != nil || parsed < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid since revision")
+			return
+		}
+		since = parsed
+	}
+	s.mu.RLock()
+	meta := s.meta
+	ops := append([]syncapi.Op(nil), s.ops...)
+	s.mu.RUnlock()
+	resp := syncapi.ChangesResponse{
+		Revision:         meta.Revision,
+		SnapshotRevision: meta.SnapshotRevision,
+		Hash:             meta.Hash,
+		UpdatedAt:        meta.UpdatedAt,
+		Device:           meta.Device,
+	}
+	if since < meta.SnapshotRevision || since > meta.Revision {
+		resp.Reset = true
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	for _, op := range ops {
+		if op.Revision > since {
+			resp.Ops = append(resp.Ops, op)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSyncUpload(w http.ResponseWriter, r *http.Request) {
@@ -368,14 +431,48 @@ func (s *Server) replaceSnapshot(data []byte, base int64, device string, force b
 		device = "unknown"
 	}
 	s.meta.Revision++
+	s.meta.SnapshotRevision = s.meta.Revision
 	s.meta.Hash = hex.EncodeToString(sum[:])
 	s.meta.Device = syncer.SanitizeDevice(device)
 	s.meta.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	s.meta.ServerTime = ""
+	s.ops = nil
+	if err := s.saveOpsLocked(); err != nil {
+		return s.meta, fmt.Errorf("snapshot installed but clearing server operation log failed: %w", err)
+	}
 	if err := s.saveMetaLocked(); err != nil {
 		return s.meta, fmt.Errorf("snapshot installed but saving server metadata failed: %w", err)
 	}
 	return s.meta, nil
+}
+
+// recordMCPOp appends an MCP mutation to the server operation log and bumps
+// the server revision. The caller must hold s.mu (mcpStore does).
+func (s *Server) recordMCPOp(kind string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode server change: %w", err)
+	}
+	op := syncapi.Op{Revision: s.meta.Revision + 1, Kind: kind, Payload: raw}
+	newOps := make([]syncapi.Op, 0, len(s.ops)+1)
+	newOps = append(newOps, s.ops...)
+	newOps = append(newOps, op)
+	oldOps, oldMeta := s.ops, s.meta
+	s.ops = newOps
+	s.meta.Revision = op.Revision
+	s.meta.Hash = ""
+	s.meta.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.meta.Device = "MCP"
+	s.meta.ServerTime = ""
+	if err := s.saveOpsLocked(); err != nil {
+		s.ops, s.meta = oldOps, oldMeta
+		return err
+	}
+	if err := s.saveMetaLocked(); err != nil {
+		s.ops, s.meta = oldOps, oldMeta
+		return err
+	}
+	return nil
 }
 
 func migrateTemp(path string) error {
@@ -404,12 +501,24 @@ func (s *Server) reopenLocked() {
 func (s *Server) saveMetaLocked() error {
 	meta := s.meta
 	meta.ServerTime = ""
-	data, err := json.MarshalIndent(meta, "", "  ")
+	return writeJSONFile(s.metaPath, meta)
+}
+
+func (s *Server) saveOpsLocked() error {
+	ops := s.ops
+	if ops == nil {
+		ops = []syncapi.Op{}
+	}
+	return writeJSONFile(s.opsPath, ops)
+}
+
+func writeJSONFile(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(s.metaPath), filepath.Base(s.metaPath)+".tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -426,7 +535,7 @@ func (s *Server) saveMetaLocked() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, s.metaPath)
+	return os.Rename(tmpPath, path)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -464,3 +464,75 @@ func TestAutoSyncAfterEntryAndOfflineQueue(t *testing.T) {
 		t.Errorf("view should show synced after reconnect:\n%s", out)
 	}
 }
+
+func TestTUIAppliesServerMCPChange(t *testing.T) {
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+	t.Setenv("FINMGMT_SERVER_URL", "")
+	t.Setenv("FINMGMT_SERVER_TOKEN", "")
+	t.Setenv("FINMGMT_DEVICE", "")
+	srv, err := server.New(server.Config{
+		DBPath: filepath.Join(t.TempDir(), "mirror.db"), Token: "tok", Version: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	a := testApp(t)
+	if err := syncer.SaveConfig(syncer.Config{URL: ts.URL, Token: "tok", Device: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := syncer.NewManager(a.store.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = New(a.store, WithSync(mgr))
+	m, _ := a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a = m.(App)
+
+	// Initial push.
+	m, cmd := a.Update(key("ctrl+s"))
+	a = m.(App)
+	m, _ = a.Update(syncDoneFromCmd(t, cmd))
+	a = m.(App)
+
+	// MCP adds a transaction on the hosted server.
+	date := time.Now().Format("2006-01-02")
+	payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_transaction","arguments":{"account":"Cash","amount":"7.00","description":"From MCP","date":"` + date + `"}}}`
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP write HTTP %d", resp.StatusCode)
+	}
+
+	// Next sync applies the server change locally and refreshes the screen.
+	m, cmd = a.Update(key("ctrl+s"))
+	a = m.(App)
+	done := syncDoneFromCmd(t, cmd)
+	if done.err != nil {
+		t.Fatalf("TUI sync after MCP write: %v", done.err)
+	}
+	if done.status.Applied != 1 {
+		t.Errorf("applied = %d, want 1", done.status.Applied)
+	}
+	m, _ = a.Update(done)
+	a = m.(App)
+	if !strings.Contains(a.status, "applied 1 server change") {
+		t.Errorf("status = %q, want applied notice", a.status)
+	}
+	a = send(t, a, "2")
+	if out := a.View(); !strings.Contains(out, "From MCP") {
+		t.Errorf("transaction screen should refresh with MCP change:\n%s", out)
+	}
+}

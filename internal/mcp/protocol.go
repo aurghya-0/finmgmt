@@ -28,14 +28,14 @@ type RPC struct {
 	Instructions string
 }
 
-// NewRPC builds the hosted MCP server around its read-only tool registry.
-func NewRPC(query QueryFunc, version string) *RPC {
-	instructions := "Read-only tools for the user's synced finmgmt personal finances. Monetary values are decimal strings in major units; see the currency field."
+// NewRPC builds the hosted MCP server around its tool registry.
+func NewRPC(query QueryFunc, version string, record Recorder) *RPC {
+	instructions := "Tools for querying and updating the user's synced finmgmt personal finances. Writes are logged as server changes and sync back to the desktop app. Monetary values are decimal strings in major units; see the currency field. Use the stable uuid fields when editing transactions or goals."
 	if strings.TrimSpace(version) == "" {
 		version = "dev"
 	}
 	return &RPC{
-		Registry:     NewRegistry(query),
+		Registry:     NewRegistry(query, record),
 		Name:         "finmgmt",
 		Version:      version,
 		Instructions: instructions,

@@ -147,7 +147,7 @@ func syncStatus() error {
 			fmt.Println("Status:  up to date")
 		}
 	case remote.Revision > state.Revision:
-		fmt.Println("Status:  server has newer data; run: finmgmt sync pull")
+		fmt.Println("Status:  server has newer data; run: finmgmt sync now")
 	default:
 		fmt.Println("Status:  local state is ahead of server; run: finmgmt sync push")
 	}
@@ -183,6 +183,9 @@ func syncPush(force bool) error {
 		return err
 	}
 	fmt.Printf("Synced revision %d to %s\n", st.Revision, st.URL)
+	if st.Applied > 0 {
+		fmt.Printf("  applied %d change(s) from server\n", st.Applied)
+	}
 	fmt.Printf("  device %s · generation %d\n", st.Device, mgr.State().Generation)
 	return nil
 }
@@ -307,7 +310,17 @@ func syncNowCmd(args []string) error {
 			}
 			return applyPulledSnapshot(cfg, data, remote2)
 		}
-		return fmt.Errorf("sync conflict: server is at revision %d but local data has unsynced changes (revision %d)\n  keep local:  finmgmt sync push -force\n  keep server: finmgmt sync pull -force", remote.Revision, state.Revision)
+		// Local changes and newer server revision: try applying server MCP
+		// operations locally and pushing the merged snapshot. If the server
+		// moved via a full snapshot from another device, report a conflict.
+		if err := syncPush(false); err != nil {
+			var conflict *syncer.ConflictError
+			if errors.As(err, &conflict) {
+				return fmt.Errorf("sync conflict: server is at revision %d but local data has unsynced changes (revision %d)\n  keep local:  finmgmt sync push -force\n  keep server: finmgmt sync pull -force", remote.Revision, state.Revision)
+			}
+			return err
+		}
+		return nil
 	default:
 		return fmt.Errorf("sync conflict: server is at revision %d, behind local state revision %d\n  overwrite server: finmgmt sync push -force\n  reset local:      finmgmt sync pull -force", remote.Revision, state.Revision)
 	}

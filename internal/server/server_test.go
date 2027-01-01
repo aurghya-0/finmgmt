@@ -355,8 +355,8 @@ func TestSyncConflictForceInvalidAndSnapshotDownload(t *testing.T) {
 	}
 }
 
-func TestServerNoAuthLoopbackAndHostedMCPReadOnly(t *testing.T) {
-	_, ts := testServer(t, "")
+func TestServerNoAuthLoopbackAndHostedMCP(t *testing.T) {
+	srv, ts := testServer(t, "")
 	s, _ := newLocalStore(t)
 	addTx(t, s, "Groceries run", "2027-03-12", 2500, "out")
 	if st := pushLocal(t, s, ts.URL, 0, false); st.Revision != 1 {
@@ -386,7 +386,7 @@ func TestServerNoAuthLoopbackAndHostedMCPReadOnly(t *testing.T) {
 		t.Errorf("open status revision = %d", st.Revision)
 	}
 
-	// MCP initialize and tools/list over HTTP; hosted mode is read-only.
+	// MCP initialize and tools/list over HTTP; hosted MCP supports reads and writes.
 	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
 	resp = doReq(t, http.MethodPost, ts.URL+"/mcp", []byte(initReq), map[string]string{"Content-Type": "application/json"})
 	if resp.StatusCode != http.StatusOK {
@@ -399,11 +399,10 @@ func TestServerNoAuthLoopbackAndHostedMCPReadOnly(t *testing.T) {
 	listReq := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
 	resp = doReq(t, http.MethodPost, ts.URL+"/mcp", []byte(listReq), map[string]string{"Content-Type": "application/json"})
 	body = readBody(t, resp)
-	if !strings.Contains(body, `"get_overview"`) || !strings.Contains(body, `"list_transactions"`) {
-		t.Errorf("tools/list missing read tools: %s", body)
-	}
-	if strings.Contains(body, `"add_transaction"`) || strings.Contains(body, `"delete_transaction"`) {
-		t.Errorf("hosted MCP should be read-only, got: %s", body)
+	for _, name := range []string{"get_overview", "list_transactions", "add_transaction", "edit_transaction", "delete_transaction"} {
+		if !strings.Contains(body, `"`+name+`"`) {
+			t.Errorf("tools/list missing %s: %s", name, body)
+		}
 	}
 	callReq := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_transactions","arguments":{"search":"Groceries"}}}`
 	resp = doReq(t, http.MethodPost, ts.URL+"/mcp", []byte(callReq), map[string]string{"Content-Type": "application/json"})
@@ -411,10 +410,297 @@ func TestServerNoAuthLoopbackAndHostedMCPReadOnly(t *testing.T) {
 	if !strings.Contains(body, "Groceries run") || strings.Contains(body, `"isError":true`) {
 		t.Errorf("tools/call response = %s", body)
 	}
+	// MCP writes update the server mirror and bump the server revision.
+	addReq := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"add_transaction","arguments":{"account":"Cash","amount":"9.99","description":"MCP Coffee","date":"2027-03-15"}}}`
+	resp = doReq(t, http.MethodPost, ts.URL+"/mcp", []byte(addReq), map[string]string{"Content-Type": "application/json"})
+	body = readBody(t, resp)
+	if !strings.Contains(body, "MCP Coffee") || !strings.Contains(body, "uuid") || strings.Contains(body, `"isError":true`) {
+		t.Errorf("MCP add_transaction response = %s", body)
+	}
+	if st := srv.Status(); st.Revision != 2 {
+		t.Errorf("server revision after MCP add = %d, want 2", st.Revision)
+	}
+	resp = doReq(t, http.MethodGet, ts.URL+"/", nil, authHeader())
+	if body := html.UnescapeString(readBody(t, resp)); !strings.Contains(body, "MCP Coffee") {
+		t.Error("dashboard does not show MCP-added transaction")
+	}
 	// GET /mcp is not supported for SSE.
 	resp = doReq(t, http.MethodGet, ts.URL+"/mcp", nil, nil)
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("GET /mcp = %d, want 405", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func mcpTool(t *testing.T, baseURL, token, name string, args map[string]any) map[string]any {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + token}
+	if token == "" {
+		delete(headers, "Authorization")
+	}
+	resp := doReq(t, http.MethodPost, baseURL+"/mcp", body, headers)
+	raw := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP %s HTTP %d: %s", name, resp.StatusCode, raw)
+	}
+	var rpc struct {
+		Error  any `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(raw), &rpc); err != nil {
+		t.Fatalf("decode MCP response: %v (%s)", err, raw)
+	}
+	if rpc.Error != nil {
+		t.Fatalf("MCP %s JSON-RPC error: %v", name, rpc.Error)
+	}
+	if len(rpc.Result.Content) == 0 {
+		t.Fatalf("MCP %s empty result: %s", name, raw)
+	}
+	if rpc.Result.IsError {
+		t.Fatalf("MCP %s tool error: %s", name, rpc.Result.Content[0].Text)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(rpc.Result.Content[0].Text), &out); err != nil {
+		t.Fatalf("decode MCP %s content: %v (%s)", name, err, rpc.Result.Content[0].Text)
+	}
+	return out
+}
+
+func TestTwoWayMCPSync(t *testing.T) {
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+	srv, ts := testServer(t, testToken)
+	local, _ := newLocalStore(t)
+	if err := syncer.SaveConfig(syncer.Config{URL: ts.URL, Token: testToken, Device: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := syncer.NewManager(local.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addTx(t, local, "Initial", "2027-03-01", 1000, "out")
+	ctx := context.Background()
+	st, err := mgr.Push(ctx, false)
+	if err != nil {
+		t.Fatalf("initial push: %v", err)
+	}
+	if st.Revision != 1 || srv.Status().Revision != 1 {
+		t.Fatalf("initial revisions: client %d server %d", st.Revision, srv.Status().Revision)
+	}
+
+	// MCP adds a transaction on the server while the local DB has an unsynced
+	// offline entry. Manager.Push must apply the server op locally, keep the
+	// local entry, and push the merged snapshot.
+	added := mcpTool(t, ts.URL, testToken, "add_transaction", map[string]any{
+		"account": "Cash", "amount": "25.00", "description": "MCP lunch",
+		"category": "Dining", "date": "2027-03-20",
+	})
+	tx := added["transaction"].(map[string]any)
+	remoteUUID := tx["uuid"].(string)
+	if remoteUUID == "" {
+		t.Fatal("MCP add_transaction did not return a uuid")
+	}
+	if srv.Status().Revision != 2 {
+		t.Fatalf("server revision after MCP add = %d, want 2", srv.Status().Revision)
+	}
+	addTx(t, local, "Offline coffee", "2027-03-21", 450, "out")
+	st, err = mgr.Push(ctx, false)
+	if err != nil {
+		t.Fatalf("two-way push after MCP add: %v", err)
+	}
+	if st.Applied != 1 || st.Revision != 3 || srv.Status().Revision != 3 {
+		t.Errorf("after merge: status=%+v serverRev=%d", st, srv.Status().Revision)
+	}
+	mcpTx, err := local.TransactionByUUID(remoteUUID)
+	if err != nil {
+		t.Fatalf("local missing MCP transaction: %v", err)
+	}
+	if mcpTx.Description != "MCP lunch" || mcpTx.Amount != 2500 {
+		t.Errorf("local MCP transaction = %+v", mcpTx)
+	}
+	if txs, _ := local.Transactions(store.TransactionFilter{Search: "Offline coffee"}); len(txs) != 1 {
+		t.Errorf("local offline entry lost during merge: %v", txs)
+	}
+	if txs := snapshotTxBySearch(t, ts.URL, testToken, "Offline coffee"); len(txs) != 1 {
+		t.Errorf("server snapshot missing local offline entry")
+	}
+	if txs := snapshotTxBySearch(t, ts.URL, testToken, "MCP lunch"); len(txs) != 1 {
+		t.Errorf("server snapshot missing MCP entry")
+	}
+	// MCP reads preserve the same stable UUID.
+	list := mcpTool(t, ts.URL, testToken, "list_transactions", map[string]any{"search": "MCP lunch"})
+	listTx := list["transactions"].([]any)[0].(map[string]any)
+	if listTx["uuid"] != remoteUUID {
+		t.Errorf("MCP list uuid = %v, want %s", listTx["uuid"], remoteUUID)
+	}
+
+	// MCP edit applies locally and pushes back.
+	mcpTool(t, ts.URL, testToken, "edit_transaction", map[string]any{
+		"uuid": remoteUUID, "amount": "30.00", "description": "MCP dinner",
+	})
+	st, err = mgr.Push(ctx, false)
+	if err != nil {
+		t.Fatalf("two-way push after MCP edit: %v", err)
+	}
+	if st.Applied != 1 {
+		t.Errorf("edit applied = %d, want 1", st.Applied)
+	}
+	mcpTx, _ = local.TransactionByUUID(remoteUUID)
+	if mcpTx == nil || mcpTx.Description != "MCP dinner" || mcpTx.Amount != 3000 {
+		t.Errorf("local after MCP edit = %+v", mcpTx)
+	}
+
+	// MCP goals: add and contribute, then sync back.
+	addedGoal := mcpTool(t, ts.URL, testToken, "add_goal", map[string]any{
+		"name": "MCP goal", "target": "500", "saved": "50", "due_date": "2027-06-01",
+	})
+	goalUUID := addedGoal["goal"].(map[string]any)["uuid"].(string)
+	if _, err := mgr.Push(ctx, false); err != nil {
+		t.Fatalf("push after MCP goal add: %v", err)
+	}
+	g, err := local.GoalByUUID(goalUUID)
+	if err != nil || g.Name != "MCP goal" || g.Target != 50000 || g.Saved != 5000 {
+		t.Errorf("local goal after MCP add = %+v err=%v", g, err)
+	}
+	mcpTool(t, ts.URL, testToken, "contribute_goal", map[string]any{"uuid": goalUUID, "amount": "25"})
+	st, err = mgr.Push(ctx, false)
+	if err != nil {
+		t.Fatalf("push after MCP goal contribute: %v", err)
+	}
+	if st.Applied != 1 {
+		t.Errorf("goal contribute applied = %d, want 1", st.Applied)
+	}
+	g, err = local.GoalByUUID(goalUUID)
+	if err != nil || g.Saved != 7500 {
+		t.Errorf("local goal after MCP contribute = %+v err=%v", g, err)
+	}
+
+	// MCP delete removes the local transaction on next sync.
+	mcpTool(t, ts.URL, testToken, "delete_transaction", map[string]any{"uuid": remoteUUID})
+	st, err = mgr.Push(ctx, false)
+	if err != nil {
+		t.Fatalf("push after MCP delete: %v", err)
+	}
+	if st.Applied != 1 {
+		t.Errorf("delete applied = %d, want 1", st.Applied)
+	}
+	if _, err := local.TransactionByUUID(remoteUUID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("local transaction after MCP delete: err=%v", err)
+	}
+
+	// After the final push the server should have a full snapshot with no
+	// pending operation log for this client.
+	client, _ := syncer.NewClient(syncer.Config{URL: ts.URL, Token: testToken, Device: "laptop"})
+	changes, err := client.Changes(ctx, mgr.State().Revision)
+	if err != nil {
+		t.Fatalf("Changes after final push: %v", err)
+	}
+	if changes.Reset || len(changes.Ops) != 0 || changes.Revision != mgr.State().Revision {
+		t.Errorf("changes after final push = %+v (state rev %d)", changes, mgr.State().Revision)
+	}
+}
+
+func snapshotTxBySearch(t *testing.T, baseURL, token, search string) []model.Transaction {
+	t.Helper()
+	client, err := syncer.NewClient(syncer.Config{URL: baseURL, Token: token, Device: "verify"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := client.DownloadSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "snap.db")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	txs, err := store.New(d).Transactions(store.TransactionFilter{Search: search, Limit: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return txs
+}
+
+func TestServerOpsPersistAcrossRestartAndApply(t *testing.T) {
+	t.Setenv("FINMGMT_DIR", t.TempDir())
+	dbPath := filepath.Join(t.TempDir(), "mirror.db")
+	srv1, err := server.New(server.Config{DBPath: dbPath, Token: testToken, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts1 := httptest.NewServer(srv1.Handler())
+	added := mcpTool(t, ts1.URL, testToken, "add_transaction", map[string]any{
+		"account": "Cash", "amount": "5.00", "description": "Persisted MCP",
+		"date": "2027-03-15",
+	})
+	remoteUUID := added["transaction"].(map[string]any)["uuid"].(string)
+	if srv1.Status().Revision != 1 || srv1.Status().SnapshotRevision != 0 {
+		t.Fatalf("srv1 status = %+v", srv1.Status())
+	}
+	ts1.Close()
+	if err := srv1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv2, err := server.New(server.Config{DBPath: dbPath, Token: testToken, Version: "test"})
+	if err != nil {
+		t.Fatalf("reopen server: %v", err)
+	}
+	defer srv2.Close()
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+	if st := srv2.Status(); st.Revision != 1 || st.SnapshotRevision != 0 {
+		t.Fatalf("srv2 status after restart = %+v", st)
+	}
+	client, err := syncer.NewClient(syncer.Config{URL: ts2.URL, Token: testToken, Device: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := client.Changes(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes.Reset || changes.Revision != 1 || len(changes.Ops) != 1 || changes.Ops[0].Kind != syncapi.OpAddTransaction {
+		t.Fatalf("changes after restart = %+v", changes)
+	}
+
+	// A fresh local client applies the persisted op and completes the loop.
+	local, _ := newLocalStore(t)
+	if err := syncer.SaveConfig(syncer.Config{URL: ts2.URL, Token: testToken, Device: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := syncer.NewManager(local.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := mgr.Push(context.Background(), false)
+	if err != nil {
+		t.Fatalf("manager push after restart: %v", err)
+	}
+	if st.Applied != 1 || st.Revision != 2 {
+		t.Errorf("push status = %+v, want Applied=1 Revision=2", st)
+	}
+	tx, err := local.TransactionByUUID(remoteUUID)
+	if err != nil || tx.Description != "Persisted MCP" {
+		t.Errorf("local applied tx = %+v err=%v", tx, err)
+	}
+	if srv2.Status().SnapshotRevision != 2 || srv2.Status().Revision != 2 {
+		t.Errorf("server after client sync = %+v", srv2.Status())
+	}
 }

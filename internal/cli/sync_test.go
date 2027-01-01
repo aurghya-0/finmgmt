@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -192,4 +193,61 @@ func TestServeValidationAndHelp(t *testing.T) {
 	}
 	_, err = run(t, "mcp")
 	wantErr(t, err, "unknown command")
+}
+
+func TestSyncNowMergesServerMCPChanges(t *testing.T) {
+	initCLI(t)
+	srv, baseURL := startTestServer(t, "tok")
+	if _, err := run(t, "sync", "setup", "-url", baseURL, "-token", "tok", "-device", "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "add", "-amount", "10", "-desc", "Local initial", "-account", "Cash"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "sync", "push"); err != nil {
+		t.Fatal(err)
+	}
+
+	// MCP adds a transaction on the server.
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_transaction","arguments":{"account":"Cash","amount":"25.00","description":"MCP remote","category":"Dining","date":"2027-03-20"}}}`
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP write HTTP %d", resp.StatusCode)
+	}
+	if st := srv.Status(); st.Revision != 2 {
+		t.Fatalf("server revision after MCP write = %d, want 2", st.Revision)
+	}
+
+	// Add an offline local entry, then run sync now: both entries must survive.
+	if _, err := run(t, "add", "-amount", "4.50", "-desc", "Local offline", "-account", "Cash"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "sync", "now")
+	if err != nil {
+		t.Fatalf("sync now merge: %v", err)
+	}
+	wantContains(t, out, "Synced revision 3", "applied 1 change(s) from server")
+	if st := srv.Status(); st.Revision != 3 {
+		t.Errorf("server revision after merge = %d, want 3", st.Revision)
+	}
+	out, err = run(t, "list", "-search", "MCP remote", "-limit", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "MCP remote")
+	out, err = run(t, "list", "-search", "Local offline", "-limit", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Local offline")
 }

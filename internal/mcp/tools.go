@@ -257,6 +257,7 @@ func transactionView(t model.Transaction) map[string]any {
 	}
 	v := map[string]any{
 		"id":          t.ID,
+		"uuid":        t.UUID,
 		"date":        t.Date,
 		"description": t.Description,
 		"notes":       t.Notes,
@@ -290,6 +291,7 @@ func transactionView(t model.Transaction) map[string]any {
 func goalView(g model.Goal) map[string]any {
 	return map[string]any{
 		"id":           g.ID,
+		"uuid":         g.UUID,
 		"name":         g.Name,
 		"target":       major(g.Target),
 		"saved":        major(g.Saved),
@@ -370,8 +372,9 @@ func (r *Registry) registerReadTools() {
 		Name:        "get_transaction",
 		Description: "Fetch one transaction by ID, including category split legs and tags.",
 		InputSchema: objectSchema(map[string]any{
-			"id": integerProp("Transaction ID."),
-		}, "id"),
+			"uuid": stringProp("Stable transaction UUID (preferred; survives sync)."),
+			"id":   integerProp("Server transaction ID."),
+		}),
 	}, toolGetTransaction)
 
 	r.add(ToolDef{
@@ -643,22 +646,53 @@ func toolListTransactions(s *store.Store, raw json.RawMessage) (any, error) {
 
 func toolGetTransaction(s *store.Store, raw json.RawMessage) (any, error) {
 	var args struct {
-		ID flexInt64 `json:"id"`
+		ID   flexInt64 `json:"id"`
+		UUID string    `json:"uuid"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	if args.ID <= 0 {
-		return nil, errors.New("id is required")
-	}
-	tx, err := s.TransactionByID(int64(args.ID))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("no transaction with id %d", args.ID)
-	}
+	tx, err := lookupTransaction(s, args.UUID, args.ID)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"transaction": transactionView(*tx)}, nil
+}
+
+func lookupTransaction(s *store.Store, uuid string, id flexInt64) (*model.Transaction, error) {
+	if strings.TrimSpace(uuid) != "" {
+		tx, err := s.TransactionByUUID(uuid)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("no transaction with uuid %q", uuid)
+		}
+		return tx, err
+	}
+	if id > 0 {
+		tx, err := s.TransactionByID(int64(id))
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("no transaction with id %d", id)
+		}
+		return tx, err
+	}
+	return nil, errors.New("uuid or id is required")
+}
+
+func lookupGoal(s *store.Store, uuid string, id flexInt64) (*model.Goal, error) {
+	if strings.TrimSpace(uuid) != "" {
+		g, err := s.GoalByUUID(uuid)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("no goal with uuid %q", uuid)
+		}
+		return g, err
+	}
+	if id > 0 {
+		g, err := s.GoalByID(int64(id))
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("no goal with id %d", id)
+		}
+		return g, err
+	}
+	return nil, errors.New("uuid or id is required")
 }
 
 func toolListCategories(s *store.Store, raw json.RawMessage) (any, error) {

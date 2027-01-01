@@ -21,6 +21,7 @@ type Status struct {
 	Revision   int64
 	URL        string
 	Device     string
+	Applied    int // number of server changes applied during the last sync
 }
 
 // Manager coordinates pushes of the local database to the remote server.
@@ -139,7 +140,9 @@ func (m *Manager) generation() (int64, error) {
 	return gen, nil
 }
 
-// Push snapshots the local database and uploads it to the configured server.
+// Push performs a two-way sync: it first pulls any MCP-originated changes
+// recorded by the server, applies them to the local database, then uploads the
+// merged snapshot. With force it skips pulling and overwrites the server.
 func (m *Manager) Push(ctx context.Context, force bool) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -149,35 +152,82 @@ func (m *Manager) Push(ctx context.Context, force bool) (Status, error) {
 	if m.clientErr != nil {
 		return m.statusLocked(), m.clientErr
 	}
+	if force {
+		return m.pushSnapshotLocked(ctx, m.state.Revision, true, 0)
+	}
+	appliedTotal := 0
+	for attempt := 0; attempt < 3; attempt++ {
+		changes, err := m.client.Changes(ctx, m.state.Revision)
+		if err != nil {
+			return m.errorStatusLocked(err), err
+		}
+		if changes.Revision < m.state.Revision || changes.Reset {
+			conflict := &ConflictError{Status: syncapi.Status{
+				Revision: changes.Revision, SnapshotRevision: changes.SnapshotRevision,
+				Hash: changes.Hash, UpdatedAt: changes.UpdatedAt, Device: changes.Device,
+			}}
+			return m.errorStatusLocked(conflict), conflict
+		}
+		if changes.Revision > m.state.Revision {
+			n, err := applyServerOps(m.db, changes.Ops)
+			if err != nil {
+				err = fmt.Errorf("apply server changes: %w", err)
+				return m.errorStatusLocked(err), err
+			}
+			appliedTotal += n
+		}
+		st, err := m.pushSnapshotLocked(ctx, changes.Revision, false, appliedTotal)
+		if err == nil {
+			return st, nil
+		}
+		var conflict *ConflictError
+		if errors.As(err, &conflict) && attempt < 2 {
+			// A server mutation landed between Changes and upload; pull the
+			// newer change list and retry, reusing this local database.
+			continue
+		}
+		return st, err
+	}
+	err := errors.New("sync failed after repeated concurrent server updates")
+	return m.errorStatusLocked(err), err
+}
+
+func (m *Manager) pushSnapshotLocked(ctx context.Context, baseRevision int64, force bool, applied int) (Status, error) {
 	gen, err := m.generation()
 	if err != nil {
-		return m.statusLocked(), err
+		return m.errorStatusLocked(err), err
 	}
 	data, err := db.SnapshotBytes(m.db)
 	if err != nil {
-		return m.statusLocked(), err
+		return m.errorStatusLocked(err), err
 	}
-	remote, err := m.client.PushUpload(ctx, data, m.state.Revision, force)
+	remote, err := m.client.PushUpload(ctx, data, baseRevision, force)
 	if err != nil {
-		st := m.statusLocked()
-		var conflict *ConflictError
-		if errors.As(err, &conflict) {
-			st.State = "conflict"
-			st.Detail = err.Error()
-		} else {
-			st.State = "error"
-			st.Detail = err.Error()
-		}
-		return st, err
+		return m.errorStatusLocked(err), err
 	}
 	m.state.Revision = remote.Revision
 	m.state.Hash = remote.Hash
 	m.state.Generation = gen
 	m.state.LastSync = time.Now().UTC()
 	if err := SaveState(m.state); err != nil {
-		return m.statusLocked(), fmt.Errorf("sync succeeded but saving local state failed: %w", err)
+		err = fmt.Errorf("sync succeeded but saving local state failed: %w", err)
+		return m.errorStatusLocked(err), err
 	}
-	return m.statusLocked(), nil
+	st := m.statusLocked()
+	st.Applied = applied
+	return st, nil
+}
+
+func (m *Manager) errorStatusLocked(err error) Status {
+	st := m.statusLocked()
+	var conflict *ConflictError
+	if errors.As(err, &conflict) {
+		st.State = "conflict"
+	} else {
+		st.State = "error"
+	}
+	st.Detail = err.Error()
+	return st
 }
 
 // RemoteStatus queries the configured server's current revision.

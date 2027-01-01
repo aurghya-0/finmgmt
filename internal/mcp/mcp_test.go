@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/aurghya-0/finmgmt/internal/db"
 	"github.com/aurghya-0/finmgmt/internal/model"
 	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/syncapi"
 )
 
 func testStore(t *testing.T) *store.Store {
@@ -31,7 +33,7 @@ func testStore(t *testing.T) *store.Store {
 
 func testRPC(t *testing.T, s *store.Store) *RPC {
 	t.Helper()
-	return NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, "test")
+	return NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, "test", nil)
 }
 
 func rpcCall(t *testing.T, rpc *RPC, method string, params any) map[string]any {
@@ -97,8 +99,8 @@ func TestInitializeAndToolsList(t *testing.T) {
 	if info := result["serverInfo"].(map[string]any); info["name"] != "finmgmt" || info["version"] != "test" {
 		t.Errorf("serverInfo = %v", info)
 	}
-	if instructions, _ := result["instructions"].(string); !strings.Contains(instructions, "Read-only") {
-		t.Errorf("instructions should state read-only: %q", instructions)
+	if instructions, _ := result["instructions"].(string); !strings.Contains(instructions, "sync back") {
+		t.Errorf("instructions should mention syncing writes back: %q", instructions)
 	}
 	// Unsupported requested protocol falls back to the latest version.
 	init = rpcCall(t, rpc, "initialize", map[string]any{"protocolVersion": "1999-01-01"})
@@ -120,16 +122,10 @@ func TestInitializeAndToolsList(t *testing.T) {
 	for _, want := range []string{
 		"get_overview", "list_accounts", "list_transactions", "get_transaction",
 		"list_categories", "get_report", "list_budgets", "list_goals", "list_bills", "get_friends",
+		"add_transaction", "edit_transaction", "delete_transaction", "add_goal", "contribute_goal",
 	} {
 		if !names[want] {
 			t.Errorf("tools/list missing %q", want)
-		}
-	}
-	for _, forbidden := range []string{
-		"add_transaction", "edit_transaction", "delete_transaction", "add_goal", "contribute_goal",
-	} {
-		if names[forbidden] {
-			t.Errorf("hosted MCP registry must be read-only, found %q", forbidden)
 		}
 	}
 
@@ -138,9 +134,9 @@ func TestInitializeAndToolsList(t *testing.T) {
 	if errObj, ok := resp["error"].(map[string]any); !ok || int(errObj["code"].(float64)) != -32601 {
 		t.Errorf("unknown method response = %v", resp)
 	}
-	resp = rpcCall(t, rpc, "tools/call", map[string]any{"name": "add_transaction", "arguments": map[string]any{}})
+	resp = rpcCall(t, rpc, "tools/call", map[string]any{"name": "no_such_tool", "arguments": map[string]any{}})
 	if errObj, ok := resp["error"].(map[string]any); !ok || int(errObj["code"].(float64)) != -32602 {
-		t.Errorf("write tool call response = %v", resp)
+		t.Errorf("unknown tool response = %v", resp)
 	}
 	// Notifications get no response and invalid JSON gets a parse error.
 	if _, has := rpc.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); has {
@@ -390,5 +386,166 @@ func TestHTTPHandler(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {
 		t.Errorf("notification /mcp = %d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+type recordedOp struct {
+	kind    string
+	payload any
+}
+
+func TestWriteToolsRecordServerOps(t *testing.T) {
+	s := testStore(t)
+	var recorded []recordedOp
+	rpc := NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, "test", func(kind string, payload any) error {
+		recorded = append(recorded, recordedOp{kind: kind, payload: payload})
+		return nil
+	})
+	last := func() recordedOp {
+		t.Helper()
+		if len(recorded) == 0 {
+			t.Fatal("no recorded server op")
+		}
+		return recorded[len(recorded)-1]
+	}
+
+	// Add transaction.
+	res, isErr := toolJSON(t, rpc, "add_transaction", map[string]any{
+		"account": "Cash", "amount": "12.50", "description": "Coffee",
+		"category": "Dining", "date": "2027-03-15", "tags": "work, trip",
+	})
+	if isErr {
+		t.Fatalf("add_transaction error: %v", res)
+	}
+	tx := res["transaction"].(map[string]any)
+	uuid := tx["uuid"].(string)
+	if uuid == "" || tx["amount"] != "12.50" || tx["direction"] != "out" {
+		t.Fatalf("added transaction = %v", tx)
+	}
+	op := last()
+	if op.kind != syncapi.OpAddTransaction {
+		t.Errorf("recorded kind = %q", op.kind)
+	}
+	addOp, ok := op.payload.(syncapi.AddTransactionOp)
+	if !ok || addOp.UUID != uuid || addOp.Account != "Cash" || addOp.Category != "Dining" || addOp.Amount != 1250 || addOp.Direction != "out" {
+		t.Errorf("add op payload = %#v", op.payload)
+	}
+	if len(addOp.Tags) != 2 {
+		t.Errorf("add op tags = %v", addOp.Tags)
+	}
+
+	// Edit transaction by UUID (stable) including clearing category/tags.
+	res, isErr = toolJSON(t, rpc, "edit_transaction", map[string]any{
+		"uuid": uuid, "amount": "15.00", "description": "Tea", "category": "", "tags": []string{},
+	})
+	if isErr {
+		t.Fatalf("edit_transaction error: %v", res)
+	}
+	etx := res["transaction"].(map[string]any)
+	if etx["amount"] != "15.00" || etx["description"] != "Tea" || etx["category"] != "" || len(etx["tags"].([]any)) != 0 {
+		t.Errorf("edited transaction = %v", etx)
+	}
+	op = last()
+	if op.kind != syncapi.OpEditTransaction {
+		t.Errorf("edit recorded kind = %q", op.kind)
+	}
+	editOp, ok := op.payload.(syncapi.EditTransactionOp)
+	if !ok || editOp.UUID != uuid || editOp.Amount == nil || *editOp.Amount != 1500 || editOp.Description == nil || *editOp.Description != "Tea" {
+		t.Errorf("edit op payload = %#v", op.payload)
+	}
+	if editOp.Category == nil || *editOp.Category != "" {
+		t.Errorf("edit op category = %v", editOp.Category)
+	}
+	if editOp.Tags == nil || len(*editOp.Tags) != 0 {
+		t.Errorf("edit op tags = %v", editOp.Tags)
+	}
+
+	// Edit with no fields or missing target is a tool error.
+	res, isErr = toolJSON(t, rpc, "edit_transaction", map[string]any{"uuid": uuid})
+	if !isErr || !strings.Contains(res["error_text"].(string), "at least one field") {
+		t.Errorf("empty edit = %v", res)
+	}
+	res, isErr = toolJSON(t, rpc, "edit_transaction", map[string]any{"description": "x"})
+	if !isErr || !strings.Contains(res["error_text"].(string), "uuid or id") {
+		t.Errorf("missing target edit = %v", res)
+	}
+
+	// get_transaction works by UUID and by ID.
+	got, isErr := toolJSON(t, rpc, "get_transaction", map[string]any{"uuid": uuid})
+	if isErr || got["transaction"].(map[string]any)["uuid"] != uuid {
+		t.Errorf("get by uuid = %v", got)
+	}
+	got, isErr = toolJSON(t, rpc, "get_transaction", map[string]any{"id": tx["id"]})
+	if isErr || got["transaction"].(map[string]any)["uuid"] != uuid {
+		t.Errorf("get by id = %v", got)
+	}
+
+	// Goals: add and contribute via UUID.
+	res, isErr = toolJSON(t, rpc, "add_goal", map[string]any{
+		"name": "Trip", "target": "2000", "saved": "100", "due_date": "2027-06-01",
+	})
+	if isErr {
+		t.Fatalf("add_goal error: %v", res)
+	}
+	goal := res["goal"].(map[string]any)
+	goalUUID := goal["uuid"].(string)
+	if goalUUID == "" || goal["target"] != "2000.00" || goal["saved"] != "100.00" {
+		t.Fatalf("goal = %v", goal)
+	}
+	op = last()
+	if addGoalOp, ok := op.payload.(syncapi.AddGoalOp); !ok || op.kind != syncapi.OpAddGoal || addGoalOp.UUID != goalUUID || addGoalOp.Target != 200000 || addGoalOp.Saved != 10000 {
+		t.Errorf("add goal op = %#v", op)
+	}
+	res, isErr = toolJSON(t, rpc, "contribute_goal", map[string]any{"uuid": goalUUID, "amount": "50"})
+	if isErr {
+		t.Fatalf("contribute_goal error: %v", res)
+	}
+	if res["goal"].(map[string]any)["saved"] != "150.00" {
+		t.Errorf("contributed goal = %v", res)
+	}
+	op = last()
+	if contOp, ok := op.payload.(syncapi.ContributeGoalOp); !ok || op.kind != syncapi.OpContributeGoal || contOp.UUID != goalUUID || contOp.Amount != 5000 {
+		t.Errorf("contribute goal op = %#v", op)
+	}
+	res, isErr = toolJSON(t, rpc, "contribute_goal", map[string]any{"uuid": goalUUID, "amount": "-25"})
+	if isErr || res["goal"].(map[string]any)["saved"] != "125.00" {
+		t.Errorf("withdraw goal = %v", res)
+	}
+
+	// Delete transaction by UUID.
+	res, isErr = toolJSON(t, rpc, "delete_transaction", map[string]any{"uuid": uuid})
+	if isErr || res["deleted"] != true {
+		t.Errorf("delete_transaction = %v", res)
+	}
+	op = last()
+	if delOp, ok := op.payload.(syncapi.DeleteTransactionOp); !ok || op.kind != syncapi.OpDeleteTransaction || delOp.UUID != uuid {
+		t.Errorf("delete op = %#v", op)
+	}
+	res, isErr = toolJSON(t, rpc, "get_transaction", map[string]any{"uuid": uuid})
+	if !isErr || !strings.Contains(res["error_text"].(string), "no transaction with uuid") {
+		t.Errorf("deleted lookup = %v", res)
+	}
+}
+
+func TestWriteToolRecorderFailureRollsBackAdds(t *testing.T) {
+	s := testStore(t)
+	rpc := NewRPC(func(fn func(*store.Store) error) error { return fn(s) }, "test", func(string, any) error {
+		return errors.New("disk full")
+	})
+	res, isErr := toolJSON(t, rpc, "add_transaction", map[string]any{"account": "Cash", "amount": "10", "description": "Fail"})
+	if !isErr || !strings.Contains(res["error_text"].(string), "disk full") {
+		t.Errorf("recorder failure response = %v", res)
+	}
+	txs, err := s.Transactions(store.TransactionFilter{Search: "Fail"})
+	if err != nil || len(txs) != 0 {
+		t.Errorf("failed add should not leave a transaction: %v err=%v", txs, err)
+	}
+	res, isErr = toolJSON(t, rpc, "add_goal", map[string]any{"name": "FailGoal", "target": "100"})
+	if !isErr {
+		t.Errorf("recorder failure goal should fail: %v", res)
+	}
+	goals, err := s.Goals()
+	if err != nil || len(goals) != 0 {
+		t.Errorf("failed add_goal should not leave a goal: %v err=%v", goals, err)
 	}
 }

@@ -1,5 +1,5 @@
-// Package mcp implements the read-only Model Context Protocol endpoint hosted
-// by the finmgmt web server.
+// Package mcp implements the Model Context Protocol endpoint hosted by the
+// finmgmt web server.
 package mcp
 
 import (
@@ -32,18 +32,31 @@ type Tool struct {
 	Run func(st *store.Store, args json.RawMessage) (any, error)
 }
 
+// Recorder records a successful write tool as a server operation that
+// clients can apply during two-way sync. It may be nil in unit tests.
+type Recorder func(kind string, payload any) error
+
 // Registry holds the available tools.
 type Registry struct {
 	query  QueryFunc
+	record Recorder
 	tools  []Tool
 	byName map[string]Tool
 }
 
-// NewRegistry builds the read-only finmgmt tool set.
-func NewRegistry(query QueryFunc) *Registry {
-	r := &Registry{query: query, byName: map[string]Tool{}}
+// NewRegistry builds the finmgmt read/write tool set.
+func NewRegistry(query QueryFunc, record Recorder) *Registry {
+	r := &Registry{query: query, record: record, byName: map[string]Tool{}}
 	r.registerReadTools()
+	r.registerWriteTools()
 	return r
+}
+
+func (r *Registry) recordOp(kind string, payload any) error {
+	if r.record == nil {
+		return nil
+	}
+	return r.record(kind, payload)
 }
 
 func (r *Registry) add(def ToolDef, run func(st *store.Store, args json.RawMessage) (any, error)) {
@@ -103,6 +116,16 @@ func objectSchema(props map[string]any, required ...string) map[string]any {
 
 func stringProp(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
+}
+
+func amountProp(desc string) map[string]any {
+	return map[string]any{
+		"description": desc,
+		"oneOf": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "number"},
+		},
+	}
 }
 
 func integerProp(desc string) map[string]any {

@@ -27,7 +27,7 @@ type TransactionFilter struct {
 const transactionColumns = `
 	t.id, t.account_id, a.name, t.category_id, COALESCE(c.name, ''),
 	COALESCE(t.bill_id, 0), COALESCE(t.transfer_group, ''), t.amount, t.direction,
-	t.description, t.date, t.notes, COALESCE(a.currency, '')
+	t.description, t.date, t.notes, COALESCE(a.currency, ''), COALESCE(t.uuid, '')
 	FROM transactions t
 	JOIN accounts a ON a.id = t.account_id
 	LEFT JOIN categories c ON c.id = t.category_id`
@@ -37,7 +37,7 @@ func scanTransaction(scan func(...any) error) (model.Transaction, error) {
 	var catID sql.NullInt64
 	var billID int64
 	err := scan(&t.ID, &t.AccountID, &t.AccountName, &catID, &t.CategoryName,
-		&billID, &t.TransferGroup, &t.Amount, &t.Direction, &t.Description, &t.Date, &t.Notes, &t.Currency)
+		&billID, &t.TransferGroup, &t.Amount, &t.Direction, &t.Description, &t.Date, &t.Notes, &t.Currency, &t.UUID)
 	if err != nil {
 		return t, err
 	}
@@ -83,10 +83,18 @@ func insertTransaction(db execQueryer, t model.NewTransaction) (int64, error) {
 	if len(t.Splits) > 0 {
 		catID = nil
 	}
+	uuid := strings.TrimSpace(t.UUID)
+	if uuid == "" {
+		generated, err := newUUID()
+		if err != nil {
+			return 0, err
+		}
+		uuid = generated
+	}
 	res, err := db.Exec(`INSERT INTO transactions
-			(account_id, category_id, bill_id, amount, direction, description, date, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.AccountID, catID, t.BillID, t.Amount, t.Direction, t.Description, t.Date, t.Notes)
+			(account_id, category_id, bill_id, amount, direction, description, date, notes, uuid)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.AccountID, catID, t.BillID, t.Amount, t.Direction, t.Description, t.Date, t.Notes, uuid)
 	if err != nil {
 		return 0, err
 	}
@@ -340,6 +348,31 @@ func (s *Store) Transactions(f TransactionFilter) ([]model.Transaction, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// TransactionByUUID fetches one transaction by its stable sync UUID,
+// including split legs and tags.
+func (s *Store) TransactionByUUID(uuid string) (*model.Transaction, error) {
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return nil, ErrNotFound
+	}
+	row := s.DB.QueryRow(`SELECT`+transactionColumns+` WHERE t.uuid = ?`, uuid)
+	t, err := scanTransaction(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	one := []model.Transaction{t}
+	if err := s.attachSplits(one); err != nil {
+		return nil, err
+	}
+	if err := s.attachTags(one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
 }
 
 // TransactionByID fetches one transaction, including its split legs.

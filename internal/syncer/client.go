@@ -93,6 +93,27 @@ func (c *Client) Status(ctx context.Context) (syncapi.Status, error) {
 	return st, nil
 }
 
+// Changes fetches server-side mutations recorded since revision since.
+func (c *Client) Changes(ctx context.Context, since int64) (syncapi.ChangesResponse, error) {
+	var out syncapi.ChangesResponse
+	req, err := c.newRequest(ctx, http.MethodGet, fmt.Sprintf("%s?since=%d", syncapi.PathChanges, since), nil)
+	if err != nil {
+		return out, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out, decodeHTTPError(resp)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&out); err != nil {
+		return out, fmt.Errorf("decode server changes: %w", err)
+	}
+	return out, nil
+}
+
 // PushUpload uploads a database snapshot. baseRevision must match the server's
 // current revision unless force is true.
 func (c *Client) PushUpload(ctx context.Context, snapshot []byte, baseRevision int64, force bool) (syncapi.Status, error) {

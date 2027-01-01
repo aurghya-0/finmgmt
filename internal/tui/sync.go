@@ -148,8 +148,15 @@ func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
 	a.syncOffline = false
 	a.syncBackoff = 0
 	a.syncRetryAfter = time.Time{}
+	if msg.status.Applied > 0 {
+		a.refreshAll()
+	}
 	if msg.manual {
-		return a, a.setStatus(fmt.Sprintf("Synced revision %d", msg.status.Revision), false)
+		text := fmt.Sprintf("Synced revision %d", msg.status.Revision)
+		if msg.status.Applied > 0 {
+			text += fmt.Sprintf(" · applied %d server change(s)", msg.status.Applied)
+		}
+		return a, a.setStatus(text, false)
 	}
 	return a, nil
 }

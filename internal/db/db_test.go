@@ -814,8 +814,8 @@ func TestMigrationV13SyncGenerationAndSnapshot(t *testing.T) {
 	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != CurrentVersion() || version != 13 {
-		t.Errorf("version = %d, want %d (v13)", version, CurrentVersion())
+	if version != CurrentVersion() || version < 13 {
+		t.Errorf("version = %d, want %d (>= v13)", version, CurrentVersion())
 	}
 	gen := func() int64 {
 		var g int64
@@ -892,5 +892,94 @@ func TestMigrationV13SyncGenerationAndSnapshot(t *testing.T) {
 	fd.Close()
 	if err := VerifyFile(future); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Errorf("VerifyFile(future) = %v, want newer-schema error", err)
+	}
+}
+
+func TestMigrationV14UUIDs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "old.db")
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range migrations[:13] {
+		for _, stmt := range batch {
+			if _, err := raw.Exec(stmt); err != nil {
+				raw.Close()
+				t.Fatalf("v13 schema: %v", err)
+			}
+		}
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO accounts(name, kind, currency) VALUES ('Cash', 'cash', 'USD')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO transactions(account_id, amount, direction, description, date) VALUES (1, 500, 'out', 'Old one', '2027-01-01'), (1, 700, 'out', 'Old two', '2027-01-02')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO goals(name, target, saved) VALUES ('Old goal', 10000, 0)`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open with v13 db: %v", err)
+	}
+	defer d.Close()
+	var version int
+	if err := d.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != CurrentVersion() {
+		t.Errorf("version = %d, want %d", version, CurrentVersion())
+	}
+	rows, err := d.Query(`SELECT uuid FROM transactions ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	count := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if len(id) != 32 {
+			t.Errorf("transaction uuid = %q, want 32 hex chars", id)
+		}
+		if seen[id] {
+			t.Errorf("duplicate transaction uuid %q", id)
+		}
+		seen[id] = true
+		count++
+	}
+	if count != 2 {
+		t.Errorf("transactions migrated = %d, want 2", count)
+	}
+	var goalUUID string
+	if err := d.QueryRow(`SELECT uuid FROM goals WHERE name = 'Old goal'`).Scan(&goalUUID); err != nil {
+		t.Fatal(err)
+	}
+	if len(goalUUID) != 32 {
+		t.Errorf("goal uuid = %q, want 32 hex chars", goalUUID)
+	}
+	// Duplicate non-empty UUIDs are rejected by the unique index.
+	if _, err := d.Exec(`INSERT INTO transactions(account_id, amount, direction, description, date, uuid) VALUES (1, 1, 'out', 'dup', '2027-01-03', ?)`, goalUUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO transactions(account_id, amount, direction, description, date, uuid) VALUES (1, 1, 'out', 'dup', '2027-01-03', ?)`, goalUUID); err == nil {
+		t.Error("duplicate transaction uuid should violate unique index")
 	}
 }

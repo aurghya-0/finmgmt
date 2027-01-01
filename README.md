@@ -54,7 +54,7 @@
 
 - **Self-hosted sync**: push your SQLite database to a VPS, with immediate auto-sync after each saved entry, an offline queue that retries when online, and a sync status badge in the TUI bottom bar
 - **Read-only web dashboard**: browse net worth, accounts, transactions, budgets, goals, bills and friends from any browser
-- **MCP endpoint**: the hosted web server exposes read-only MCP tools at `/mcp` so AI clients can query your synced finances
+- **MCP endpoint**: the hosted web server exposes MCP tools at `/mcp` so AI clients can query and update your synced finances, with changes syncing back to the desktop app
 
 ## Screenshots
 
@@ -308,26 +308,28 @@ Long reports paginate automatically, with the table header repeated on every pag
 
 ### Sync, web dashboard and MCP
 
-`finmgmt` can push its SQLite database to a self-hosted **finmgmt server** on a VPS. The server keeps a mirror database and serves a read-only web dashboard, the sync API and a hosted MCP endpoint. Your local database remains the source of truth.
+`finmgmt` syncs its SQLite database with a self-hosted **finmgmt server** on a VPS. The server keeps a mirror database and serves a read-only web dashboard, the sync API and a hosted MCP endpoint. Local edits and MCP writes merge: the desktop pushes snapshots, while MCP mutations made on the server are recorded as operations and applied locally on the next sync before the merged snapshot is pushed back.
 
 **How sync works**
 
 - A push takes a consistent snapshot with SQLite `VACUUM INTO` and uploads it. A trigger-maintained generation counter makes detecting local changes cheap.
 - The server validates the snapshot, migrates it if needed, atomically swaps its mirror and increments its revision. The web dashboard and hosted MCP query that mirror.
+- MCP write tools (transactions and goals) update the mirror, bump the server revision and append an operation to the server's operation log. Transactions and goals carry stable UUIDs, so clients can apply those operations locally without relying on auto-increment IDs that might differ between devices.
+- Each sync starts by asking `GET /api/v1/changes?since=REV`. Any server MCP operations are applied to the local database; then the client snapshots the merged database and uploads it. The merged push replaces the previous operation log for that revision. A local edit made while offline and an MCP write made online are both preserved.
 - Each client records the last synced revision and generation in `~/finmgmt/sync-state.json`; connection settings live in `~/finmgmt/sync.json` (owner-only, never included in the snapshot).
-- Pushes carry the last synced revision. If the server moved on (another device or a fresh setup), uploads return a conflict instead of silently overwriting. `finmgmt sync now` auto-pulls when the local database has no unsynced changes, auto-pushes when the server is at the same revision, and stops with instructions on a real conflict. `sync push -force` and `sync pull -force` resolve conflicts explicitly. A pull saves the previous database to `~/finmgmt/backups/pre-restore-*.db`.
+- Pushes carry the last synced revision. If a different client replaced the server snapshot (or the server is otherwise at a non-mergeable revision), uploads return a conflict instead of silently overwriting; use `finmgmt sync now` to merge MCP operations, or `sync push -force` / `sync pull -force` to resolve real conflicts explicitly. A pull saves the previous database to `~/finmgmt/backups/pre-restore-*.db`.
 - Connection settings can also come from `FINMGMT_SERVER_URL`, `FINMGMT_SERVER_TOKEN` and `FINMGMT_DEVICE` (environment overrides win over `sync.json`). Non-loopback URLs must use HTTPS.
 
 **Connect from your computer**
 
 ```sh
 finmgmt sync setup -url https://finance.example.com -token "$TOKEN" -device laptop
-finmgmt sync push            # first upload
+finmgmt sync push            # first upload; later pushes apply MCP operations first
 finmgmt sync status          # local and remote revision, up-to-date check
-finmgmt sync now             # push if needed, pull only if safe
+finmgmt sync now             # merge MCP changes / push if needed, pull if safe
 ```
 
-Open the TUI afterwards: every saved entry is pushed immediately and the bottom bar shows `● synced 14:03` (or unsynced/offline queued/conflict/error). If you go offline, entries are saved locally and queued; the next successful connection (or next TUI launch with pending changes) syncs them. `ctrl+s` retries immediately. To restore another device from the server, run `finmgmt sync pull`.
+Open the TUI afterwards: every saved entry is pushed immediately and the bottom bar shows `● synced 14:03` (or unsynced/offline queued/conflict/error). If you go offline, entries are saved locally and queued; the next successful connection (or next TUI launch with pending changes) syncs them. When the server has MCP operations, the next sync applies them locally and refreshes the screen. `ctrl+s` retries immediately. To restore a new device from the server, run `finmgmt sync pull`.
 
 **Host on a VPS**
 
@@ -377,11 +379,11 @@ sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --
 
 The mirror database lives in the `finmgmt-data` Docker volume. To set it up manually instead, write `FINMGMT_DOMAIN` and `FINMGMT_SERVER_TOKEN` into `deploy/.env`, then run `docker compose -f deploy/docker-compose.yml [-f deploy/docker-compose.caddy.yml] --env-file deploy/.env up -d --build` from the repository root.
 
-The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with a sidecar `server.db.meta.json` for revision metadata, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The dashboard is read-only by design: edits happen in the CLI/TUI, so there is no server-side write path to merge back.
+The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with sidecars `server.db.meta.json` for revision metadata and `server.db.ops.json` for pending MCP operation logs, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The web dashboard itself is read-only; updates can come from MCP write tools or from synced CLI/TUI snapshots.
 
 **MCP**
 
-The web server hosts the MCP endpoint — there is no separate local MCP process. `finmgmt serve` exposes Streamable HTTP MCP at `https://finance.example.com/mcp` (Bearer token required), backed by the synced database mirror. It is **read-only**:
+The web server hosts the MCP endpoint — there is no separate local MCP process. `finmgmt serve` exposes Streamable HTTP MCP at `https://finance.example.com/mcp` (Bearer token required), backed by the synced database mirror:
 
 ```json
 {
@@ -395,7 +397,9 @@ The web server hosts the MCP endpoint — there is no separate local MCP process
 }
 ```
 
-Tools: `get_overview`, `list_accounts`, `list_transactions`, `get_transaction`, `list_categories`, `get_report`, `list_budgets`, `list_goals`, `list_bills`, `get_friends`. Monetary values in MCP results are decimal strings in major units; summaries include the `currency` code and `symbol`. Writes still happen in the CLI/TUI; pushed snapshots update both the web dashboard and MCP results.
+Read tools: `get_overview`, `list_accounts`, `list_transactions`, `get_transaction`, `list_categories`, `get_report`, `list_budgets`, `list_goals`, `list_bills`, `get_friends`.
+
+Write tools: `add_transaction`, `edit_transaction`, `delete_transaction`, `add_goal`, `contribute_goal`. Writes update the server mirror immediately, are recorded in the server operation log, and sync back to the desktop app on the next sync (which applies them locally and pushes the merged snapshot back). Transactions and goals include a stable `uuid`; pass `uuid` to edit/delete/read calls when possible because numeric IDs can change after merging snapshots. Monetary values in MCP results are decimal strings in major units; summaries include the `currency` code and `symbol`.
 
 ## Settings
 
