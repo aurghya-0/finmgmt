@@ -11,7 +11,11 @@ import (
 	"github.com/aurghya-0/finmgmt/internal/syncer"
 )
 
-const syncPollInterval = 5 * time.Second
+const (
+	syncPollInterval = 5 * time.Second
+	syncRetryInitial = 5 * time.Second
+	syncRetryMax     = 60 * time.Second
+)
 
 type syncTickMsg struct{}
 
@@ -51,12 +55,45 @@ func (a *App) triggerSync(manual bool) error {
 	return nil
 }
 
+// autoSyncCmd starts an immediate push when local data changed and the client
+// is online. It is called after mutations (forms, deletes, undo, actions) so
+// each saved entry reaches the server right away. Offline failures are queued
+// and retried by the background tick with backoff.
+func (a *App) autoSyncCmd() tea.Cmd {
+	if a.syncMgr == nil || !a.syncMgr.Enabled() || a.syncInFlight || a.syncConflict {
+		return nil
+	}
+	if a.syncOffline && clock().Before(a.syncRetryAfter) {
+		return nil
+	}
+	if a.syncStatus.State == "error" && a.syncErr != "" && !a.syncOffline {
+		return nil
+	}
+	dirty, err := a.syncMgr.Dirty()
+	if err != nil || !dirty {
+		return nil
+	}
+	if err := a.triggerSync(false); err != nil {
+		return nil
+	}
+	cmd := a.pendingCmd
+	a.pendingCmd = nil
+	return cmd
+}
+
 func (a App) handleSyncTick() (tea.Model, tea.Cmd) {
 	if a.syncMgr == nil || !a.syncMgr.Enabled() {
 		return a, nil
 	}
 	var cmds []tea.Cmd
-	if !a.syncInFlight && !a.syncConflict && !(a.syncStatus.State == "error" && a.syncErr != "") {
+	skip := a.syncInFlight || a.syncConflict
+	if a.syncOffline && clock().Before(a.syncRetryAfter) {
+		skip = true
+	}
+	if a.syncStatus.State == "error" && a.syncErr != "" && !a.syncOffline {
+		skip = true
+	}
+	if !skip {
 		dirty, err := a.syncMgr.Dirty()
 		if err != nil {
 			a.syncErr = err.Error()
@@ -81,7 +118,26 @@ func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		a.syncErr = msg.err.Error()
 		var conflict *syncer.ConflictError
-		a.syncConflict = errors.As(msg.err, &conflict)
+		switch {
+		case errors.As(msg.err, &conflict):
+			a.syncConflict = true
+			a.syncOffline = false
+		case syncer.IsOffline(msg.err):
+			a.syncConflict = false
+			a.syncOffline = true
+			if a.syncBackoff == 0 {
+				a.syncBackoff = syncRetryInitial
+			} else {
+				a.syncBackoff *= 2
+				if a.syncBackoff > syncRetryMax {
+					a.syncBackoff = syncRetryMax
+				}
+			}
+			a.syncRetryAfter = clock().Add(a.syncBackoff)
+		default:
+			a.syncConflict = false
+			a.syncOffline = false
+		}
 		if msg.manual {
 			return a, a.setStatus("Sync failed: "+msg.err.Error(), true)
 		}
@@ -89,6 +145,9 @@ func (a App) handleSyncDone(msg syncDoneMsg) (tea.Model, tea.Cmd) {
 	}
 	a.syncErr = ""
 	a.syncConflict = false
+	a.syncOffline = false
+	a.syncBackoff = 0
+	a.syncRetryAfter = time.Time{}
 	if msg.manual {
 		return a, a.setStatus(fmt.Sprintf("Synced revision %d", msg.status.Revision), false)
 	}
@@ -104,6 +163,12 @@ func (a App) syncBadge() string {
 	}
 	if a.syncConflict || a.syncStatus.State == "conflict" {
 		return styleErr.Render("✗ sync conflict")
+	}
+	if a.syncOffline {
+		if a.syncStatus.State == "dirty" || a.syncStatus.State == "error" {
+			return styleWarn.Render("○ offline · queued")
+		}
+		return styleWarn.Render("○ offline")
 	}
 	if a.syncStatus.State == "error" || a.syncErr != "" {
 		return styleErr.Render("✗ sync error")

@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +152,32 @@ func (c *Client) DownloadSnapshot(ctx context.Context) ([]byte, syncapi.Status, 
 		return nil, st, err
 	}
 	return data, st, nil
+}
+
+// IsOffline reports whether err is a network/transport failure (server
+// unreachable, DNS failure, timeout) rather than an HTTP or conflict error.
+// The TUI uses it to queue changes and retry when connectivity returns.
+func IsOffline(err error) bool {
+	if err == nil {
+		return false
+	}
+	var conflict *ConflictError
+	if errors.As(err, &conflict) {
+		return false
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return false
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 func decodeHTTPError(resp *http.Response) error {

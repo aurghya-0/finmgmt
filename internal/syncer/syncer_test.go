@@ -1,6 +1,12 @@
 package syncer
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +17,7 @@ import (
 	"github.com/aurghya-0/finmgmt/internal/db"
 	"github.com/aurghya-0/finmgmt/internal/model"
 	"github.com/aurghya-0/finmgmt/internal/store"
+	"github.com/aurghya-0/finmgmt/internal/syncapi"
 )
 
 func TestNormalizeURL(t *testing.T) {
@@ -198,5 +205,35 @@ func TestSanitizeDevice(t *testing.T) {
 	}
 	if got := SanitizeDevice(strings.Repeat("a", 100)); len(got) != 64 {
 		t.Errorf("device length = %d, want 64", len(got))
+	}
+}
+
+func TestIsOffline(t *testing.T) {
+	if IsOffline(nil) {
+		t.Error("nil error is not offline")
+	}
+	if IsOffline(&HTTPError{Code: 500, Message: "boom"}) {
+		t.Error("HTTP error should not be classified as offline")
+	}
+	if IsOffline(&ConflictError{Status: syncapi.Status{Revision: 2}}) {
+		t.Error("conflict should not be classified as offline")
+	}
+	if !IsOffline(&url.Error{Op: "Post", URL: "https://x", Err: errors.New("dial tcp: connection refused")}) {
+		t.Error("url.Error should be offline")
+	}
+	if !IsOffline(fmt.Errorf("sync: %w", context.DeadlineExceeded)) {
+		t.Error("context deadline should be offline")
+	}
+	// A closed local server produces a real transport error.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := ts.URL
+	ts.Close()
+	client, err := NewClient(Config{URL: url, Device: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Status(context.Background())
+	if !IsOffline(err) {
+		t.Errorf("closed server error %v should be offline", err)
 	}
 }

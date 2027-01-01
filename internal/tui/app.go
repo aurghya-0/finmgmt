@@ -79,12 +79,15 @@ type App struct {
 	calc calcModel
 	form *formModel
 
-	syncMgr      *syncer.Manager
-	syncStatus   syncer.Status
-	syncInFlight bool
-	syncConflict bool
-	syncErr      string
-	pendingCmd   tea.Cmd
+	syncMgr        *syncer.Manager
+	syncStatus     syncer.Status
+	syncInFlight   bool
+	syncConflict   bool
+	syncOffline    bool
+	syncErr        string
+	syncRetryAfter time.Time
+	syncBackoff    time.Duration
+	pendingCmd     tea.Cmd
 }
 
 // Option customizes the TUI model.
@@ -253,7 +256,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return a, a.setStatus(err.Error(), true)
 			}
 			a.refreshAll()
-			return a, a.setStatus(status, false)
+			return a, tea.Batch(a.setStatus(status, false), a.autoSyncCmd())
 		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 			a.switchScreen(screen(msg.String()[0] - '1'))
 			return a, a.setStatus("", false)
@@ -273,7 +276,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if res.status != "" {
 			cmd = a.setStatus(res.status, res.isErr)
 		}
-		return a, tea.Batch(cmd, res.cmd)
+		return a, tea.Batch(cmd, res.cmd, a.autoSyncCmd())
 	}
 	return a, nil
 }
@@ -329,7 +332,7 @@ func (a App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			cmd := a.pendingCmd
 			a.pendingCmd = nil
-			return a, tea.Batch(a.setStatus(status, false), cmd)
+			return a, tea.Batch(a.setStatus(status, false), cmd, a.autoSyncCmd())
 		}
 		status, err := f.submit()
 		if err != nil {
@@ -339,7 +342,7 @@ func (a App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.pushUndo(f.undo)
 		a.form = nil
 		a.refreshAll()
-		return a, a.setStatus(status, false)
+		return a, tea.Batch(a.setStatus(status, false), a.autoSyncCmd())
 	default:
 		cmd := a.form.update(msg)
 		return a, cmd

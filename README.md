@@ -52,7 +52,7 @@
 
 **Remote & AI (optional)**
 
-- **Self-hosted sync**: push your SQLite database to a VPS, with automatic background pushes and a sync status badge in the TUI bottom bar
+- **Self-hosted sync**: push your SQLite database to a VPS, with immediate auto-sync after each saved entry, an offline queue that retries when online, and a sync status badge in the TUI bottom bar
 - **Read-only web dashboard**: browse net worth, accounts, transactions, budgets, goals, bills and friends from any browser
 - **MCP endpoint**: the hosted web server exposes read-only MCP tools at `/mcp` so AI clients can query your synced finances
 
@@ -133,7 +133,7 @@ Press `=` (or pick **Calculator** from the command palette) for the calculator o
 
 The **Friends** screen (`8`) lists saved friends with their balance, opens a person's split/loan history with `enter`, and uses `n` friend · `s` split a transaction · `l` lend · `b` borrow · `p` settle · `d` delete friend. Splits are attached to a real outgoing transaction: choose it in the picker form (or press `S` on a selected transaction on the Transactions screen), then split it evenly or with custom shares. In a person's history, `x` deletes the selected entry or split (undo with `u`) and `esc` returns to the list. Saved friends appear as selectable checkboxes in the split form and as selectors for lending, borrowing and settling; new names typed into a split are saved automatically. Settling a friend records a matching account transaction (income when they pay you, expense when you pay them); deleting a settlement removes that transaction too.
 
-The bottom bar always shows sync status. Before sync is configured it reads `○ local only`; once configured it shows `● unsynced`, `● synced HH:MM` after a successful push, `⟳ syncing…` while working, or a conflict/error badge. The TUI pushes automatically a few seconds after local changes; `ctrl+s` (or **Sync now** in the command palette) pushes immediately. Conflicts are never overwritten automatically — resolve them from the CLI with `finmgmt sync pull -force` or `finmgmt sync push -force`.
+The bottom bar always shows sync status. Before sync is configured it reads `○ local only`; once configured it shows `● unsynced`, `● synced HH:MM` after a successful push, `⟳ syncing…` while working, `○ offline · queued` when the server cannot be reached, or a conflict/error badge. The TUI pushes immediately after every saved entry, delete, action or undo. If the connection is unavailable, changes stay in the local database and the badge shows `queued`; the TUI retries automatically with backoff while open, and on the next launch pushes any pending entries as soon as the server is reachable. `ctrl+s` (or **Sync now** in the command palette) retries immediately. Conflicts are never overwritten automatically — resolve them from the CLI with `finmgmt sync pull -force` or `finmgmt sync push -force`.
 
 ## CLI
 
@@ -327,7 +327,7 @@ finmgmt sync status          # local and remote revision, up-to-date check
 finmgmt sync now             # push if needed, pull only if safe
 ```
 
-Open the TUI afterwards: local changes are pushed automatically and the bottom bar shows `● synced 14:03` (or an unsynced/conflict/error badge). `ctrl+s` syncs immediately. To restore another device from the server, run `finmgmt sync pull`.
+Open the TUI afterwards: every saved entry is pushed immediately and the bottom bar shows `● synced 14:03` (or unsynced/offline queued/conflict/error). If you go offline, entries are saved locally and queued; the next successful connection (or next TUI launch with pending changes) syncs them. `ctrl+s` retries immediately. To restore another device from the server, run `finmgmt sync pull`.
 
 **Host on a VPS**
 
