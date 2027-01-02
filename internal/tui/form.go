@@ -157,14 +157,23 @@ func (f *formModel) moveFocus(delta int) {
 	if len(f.fields) == 0 {
 		return
 	}
+	f.focusField((f.focus + delta + len(f.fields)) % len(f.fields))
+}
+
+// focusField moves focus to field i, updating text-input focus state.
+func (f *formModel) focusField(i int) {
+	if i < 0 || i >= len(f.fields) || i == f.focus {
+		return
+	}
 	if !f.fields[f.focus].isSelect() && !f.fields[f.focus].isMulti() {
 		f.fields[f.focus].input.Blur()
 	}
-	f.focus = (f.focus + delta + len(f.fields)) % len(f.fields)
-	if !f.fields[f.focus].isSelect() && !f.fields[f.focus].isMulti() {
-		f.fields[f.focus].input.Focus()
-		f.fields[f.focus].input.CursorEnd()
+	f.focus = i
+	if !f.fields[i].isSelect() && !f.fields[i].isMulti() {
+		f.fields[i].input.Focus()
+		f.fields[i].input.CursorEnd()
 	}
+	f.clearErr()
 }
 
 func (f *formModel) cycleOption(delta int) {

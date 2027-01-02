@@ -90,6 +90,12 @@ type App struct {
 	syncRetryAfter time.Time
 	syncBackoff    time.Duration
 	pendingCmd     tea.Cmd
+
+	// lastClick* track the previous list-row click for double-click handling.
+	lastClickAt     time.Time
+	lastClickX      int
+	lastClickY      int
+	lastClickScreen screen
 }
 
 // Option customizes the TUI model.
@@ -222,6 +228,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return a.updateMouse(msg)
 	case tea.KeyMsg:
+		a.lastClickAt = time.Time{} // keyboard input breaks a double-click pair
 		if a.calc.open {
 			if msg.String() == "ctrl+c" {
 				return a, tea.Quit
@@ -271,46 +278,23 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.switchScreen((a.screen - 1 + screenCount) % screenCount)
 			return a, a.setStatus("", false)
 		}
-		res := a.updateScreen(msg)
-		if res.form != nil {
-			a.form = res.form
-		}
-		a.pushUndo(res.undo)
-		var cmd tea.Cmd
-		if res.status != "" {
-			cmd = a.setStatus(res.status, res.isErr)
-		}
-		return a, tea.Batch(cmd, res.cmd, a.autoSyncCmd())
+		return a.applyUpdateResult(a.updateScreen(msg))
 	}
 	return a, nil
 }
 
-func (a App) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if a.form != nil {
-		return a, nil
+// applyUpdateResult folds a screen action's result into the App: opening a
+// form, recording undo, showing status text and kicking off background sync.
+func (a App) applyUpdateResult(res updateResult) (tea.Model, tea.Cmd) {
+	if res.form != nil {
+		a.form = res.form
 	}
-	switch msg.Button {
-	case tea.MouseButtonWheelUp, tea.MouseButtonWheelDown:
-		k := tea.KeyMsg{Type: tea.KeyUp}
-		if msg.Button == tea.MouseButtonWheelDown {
-			k = tea.KeyMsg{Type: tea.KeyDown}
-		}
-		res := a.updateScreen(k)
-		var cmd tea.Cmd
-		if res.status != "" {
-			cmd = a.setStatus(res.status, res.isErr)
-		}
-		return a, cmd
+	a.pushUndo(res.undo)
+	var cmd tea.Cmd
+	if res.status != "" {
+		cmd = a.setStatus(res.status, res.isErr)
 	}
-	// Sidebar clicks: items start two lines below the panel's top border.
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft &&
-		a.width >= narrowWidth && msg.X < sidebarWidth {
-		if idx := msg.Y - 4; idx >= 0 && idx < len(screenNames) {
-			a.switchScreen(screen(idx))
-			return a, a.setStatus("", false)
-		}
-	}
-	return a, nil
+	return a, tea.Batch(cmd, res.cmd, a.autoSyncCmd())
 }
 
 func (a App) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

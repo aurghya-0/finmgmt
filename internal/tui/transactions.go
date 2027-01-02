@@ -86,6 +86,9 @@ func (m *transactionsModel) chips() string {
 
 func (m *transactionsModel) update(msg tea.KeyMsg, h int) updateResult {
 	rows := h - listChrome
+	if m.chips() != "" {
+		rows--
+	}
 	if rows < 1 {
 		rows = 1
 	}

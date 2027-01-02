@@ -46,7 +46,7 @@
 
 - **Search, filters and sorting** in the transaction list
 - **Editing everywhere**: transactions, bills, accounts and goals
-- **Undo** for deletes, a **command palette**, **quick add**, mouse wheel and sidebar clicks
+- **Undo** for deletes, a **command palette**, **quick add** and full **mouse support** (sidebar/tab clicks, click-to-select and double-click to open rows, wheel scrolling, clickable form fields and selectors, right-click to go back)
 - **Built-in calculator**: press `=` in the TUI (or run `finmgmt calc`) for arithmetic, percentages, variables and quick splits
 - **Configurable currency** (`USD`, `EUR`, `GBP`, `INR`, `JPY`, ...)
 
@@ -106,7 +106,7 @@ Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `
 | Key | Action |
 | --- | --- |
 | `1`-`9`, `tab` / `shift+tab` | Switch screens |
-| `j` / `k`, `↑` / `↓` | Move selection (mouse wheel works too) |
+| `j` / `k`, `↑` / `↓` | Move selection (the mouse wheel scrolls three rows at a time) |
 | `n` | New item on the current screen |
 | `e` | Edit selected item |
 | `d` | Delete selected item |
@@ -128,6 +128,8 @@ Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `
 | `q` | Quit |
 
 In forms, `tab` moves between fields, `←`/`→` change select options, `space` toggles multi-select options (used for friends on the split form), and amount fields accept arithmetic like `12.50*3+4.99`, `1200*18%` or `1200+18%`. The optional **Split** field takes legs as `Category:Amount, Category:Amount` (at least two, summing to the transaction amount); it replaces the single category. The **Tags** field takes comma-separated tag names and creates any new ones.
+
+**Mouse**: click a sidebar item (or a tab on narrow terminals) to switch screens. Click a list row to select it, and double-click a row to run its primary action — edit on Transactions, Accounts, Recurring, Budgets and Goals; open the person's history on Friends; open the setting on Settings. The mouse wheel scrolls lists by three rows. In a form, click a field's label or input to focus it, click the `‹` / `›` arrows on a selector to change its option, click the value of a multi-select to toggle it, and right-click to cancel the form. Right-click also closes the calculator and backs out of Friends history and Settings sub-lists (same as `esc`).
 
 Press `=` (or pick **Calculator** from the command palette) for the calculator overlay. It evaluates `+ - * / ( )`, contextual percentages (`1200 + 18%`, `1200 * 18%`), variables (`total = 1200/4`, then `total*3`), `ans` (the last saved result) and commas (`1,200/3`). The preview shows the exact result plus the rounded display-currency amount; `enter` saves to history, `↑`/`↓` recall earlier expressions and `esc` closes. For quick splits just type `1200/3`. The same engine powers `finmgmt calc "1200/3"` and all amount fields.
 
