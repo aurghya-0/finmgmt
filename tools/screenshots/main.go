@@ -65,21 +65,26 @@ func run() error {
 	}
 
 	shots := []struct {
-		name string
-		keys []string
+		name   string
+		keys   []string
+		height int
 	}{
-		{"dashboard", []string{"1"}},
-		{"transactions", []string{"2"}},
-		{"bills", []string{"4"}},
-		{"reports", []string{"5"}},
-		{"budgets", []string{"6"}},
-		{"friends", []string{"8"}},
-		{"new-transaction", []string{"2", "n"}},
+		{"dashboard", []string{"1"}, 30},
+		{"transactions", []string{"2"}, 30},
+		{"bills", []string{"4"}, 30},
+		{"reports", []string{"5"}, 44},
+		{"budgets", []string{"6"}, 30},
+		{"friends", []string{"8"}, 30},
+		{"new-transaction", []string{"2", "n"}, 30},
 	}
 
 	for _, shot := range shots {
 		app := tui.New(s)
-		m, _ := app.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+		height := shot.height
+		if height == 0 {
+			height = 30
+		}
+		m, _ := app.Update(tea.WindowSizeMsg{Width: 110, Height: height})
 		a := m.(tui.App)
 		for _, k := range shot.keys {
 			m, _ = a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})

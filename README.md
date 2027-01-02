@@ -39,7 +39,7 @@
 
 **Insights**
 
-- **Reports**: monthly summary, category breakdown, net worth (assets vs liabilities), savings rate, 6-month trend with sparklines, full-year and range reports
+- **Reports**: monthly summary cards with savings rate, a 6-month cash-flow column chart with net and net-worth sparklines, category breakdown bars with percentage shares, a daily-spending heatmap calendar, top expenses, and full-year and range reports
 - **PDF reports**: printable monthly statements with summary cards, assets vs liabilities, category breakdowns, budgets, trend and every transaction, plus annual summaries
 
 **Terminal-first**
@@ -130,6 +130,8 @@ Screens: `1` Dashboard · `2` Transactions · `3` Accounts · `4` Recurring · `
 In forms, `tab` moves between fields, `←`/`→` change select options, `space` toggles multi-select options (used for friends on the split form), and amount fields accept arithmetic like `12.50*3+4.99`, `1200*18%` or `1200+18%`. The optional **Split** field takes legs as `Category:Amount, Category:Amount` (at least two, summing to the transaction amount); it replaces the single category. The **Tags** field takes comma-separated tag names and creates any new ones.
 
 **Mouse**: click a sidebar item (or a tab on narrow terminals) to switch screens. Click a list row to select it, and double-click a row to run its primary action — edit on Transactions, Accounts, Recurring, Budgets and Goals; open the person's history on Friends; open the setting on Settings. The mouse wheel scrolls lists by three rows. In a form, click a field's label or input to focus it, click the `‹` / `›` arrows on a selector to change its option, click the value of a multi-select to toggle it, and right-click to cancel the form. Right-click also closes the calculator and backs out of Friends history and Settings sub-lists (same as `esc`).
+
+The **Reports** screen (`5`) is chart-driven: cards for income, expenses, net, savings rate, net worth, assets and liabilities; a 6-month cash-flow column chart (income vs expenses per month) with averages and net / net-worth sparklines; expense and income category bars with percentage shares; a daily-spending heatmap calendar with active-day average, peak day and no-spend day stats; and the month's top expenses. Charts adapt to the terminal width and follow the selected theme (including the mono theme, where the glyphs carry the intensity).
 
 Press `=` (or pick **Calculator** from the command palette) for the calculator overlay. It evaluates `+ - * / ( )`, contextual percentages (`1200 + 18%`, `1200 * 18%`), variables (`total = 1200/4`, then `total*3`), `ans` (the last saved result) and commas (`1,200/3`). The preview shows the exact result plus the rounded display-currency amount; `enter` saves to history, `↑`/`↓` recall earlier expressions and `esc` closes. For quick splits just type `1200/3`. The same engine powers `finmgmt calc "1200/3"` and all amount fields.
 

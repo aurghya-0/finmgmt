@@ -121,7 +121,8 @@ func renderCard(c cardData, width int) string {
 }
 
 // renderCards lays summary cards out in a row, wrapping to two per row on
-// narrow terminals.
+// narrow terminals. Cards in a row share the available width evenly, with
+// any leftover cells given to the first cards.
 func renderCards(cards []cardData, width int) string {
 	if len(cards) == 0 {
 		return ""
@@ -131,19 +132,26 @@ func renderCards(cards []cardData, width int) string {
 		perRow = 2
 	}
 	const gap = 1
-	cardW := (width - gap*(perRow-1)) / perRow
-	if cardW < 12 {
-		cardW = 12
-	}
 	var rows []string
 	for i := 0; i < len(cards); i += perRow {
 		end := min(i+perRow, len(cards))
-		parts := make([]string, 0, (end-i)*2)
+		cnt := end - i
+		avail := width - gap*(cnt-1)
+		cardW := avail / cnt
+		rem := avail % cnt
+		if cardW < 12 {
+			cardW, rem = 12, 0
+		}
+		parts := make([]string, 0, cnt*2)
 		for j := i; j < end; j++ {
 			if j > i {
 				parts = append(parts, strings.Repeat(" ", gap))
 			}
-			parts = append(parts, renderCard(cards[j], cardW))
+			w := cardW
+			if j-i < rem {
+				w++
+			}
+			parts = append(parts, renderCard(cards[j], w))
 		}
 		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, parts...))
 	}

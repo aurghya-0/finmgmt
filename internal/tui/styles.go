@@ -30,6 +30,14 @@ var (
 	styleHelpBar     lipgloss.Style
 	stylePanelBorder lipgloss.Style
 	styleCardBorder  lipgloss.Style
+
+	// Chart styles: unfilled bar track and the four daily-spending heatmap
+	// levels (low to high).
+	styleTrack lipgloss.Style
+	styleHeat1 lipgloss.Style
+	styleHeat2 lipgloss.Style
+	styleHeat3 lipgloss.Style
+	styleHeat4 lipgloss.Style
 )
 
 func init() { applyTheme(themeDefault) }
@@ -72,6 +80,11 @@ func applyDefaultTheme() {
 	styleHelpBar = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("250"))
 	stylePanelBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder)
 	styleCardBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder)
+	styleTrack = lipgloss.NewStyle().Foreground(lipgloss.Color("236"))
+	styleHeat1 = lipgloss.NewStyle().Foreground(lipgloss.Color("95"))
+	styleHeat2 = lipgloss.NewStyle().Foreground(lipgloss.Color("131"))
+	styleHeat3 = lipgloss.NewStyle().Foreground(lipgloss.Color("167"))
+	styleHeat4 = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203"))
 }
 
 func applyHighContrastTheme() {
@@ -99,6 +112,11 @@ func applyHighContrastTheme() {
 	styleHelpBar = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("16")).Background(colorText)
 	stylePanelBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder)
 	styleCardBorder = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorBorder)
+	styleTrack = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	styleHeat1 = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	styleHeat2 = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("208"))
+	styleHeat3 = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("202"))
+	styleHeat4 = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
 }
 
 // applyMonoTheme uses no colour at all; hierarchy comes from weight, underline
@@ -124,4 +142,9 @@ func applyMonoTheme() {
 	styleHelpBar = plain
 	stylePanelBorder = box
 	styleCardBorder = box
+	styleTrack = plain
+	styleHeat1 = plain
+	styleHeat2 = plain
+	styleHeat3 = plain
+	styleHeat4 = bold.Copy()
 }
