@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurghya-0/finmgmt/internal/db"
 	"github.com/aurghya-0/finmgmt/internal/model"
@@ -831,6 +832,94 @@ func TestDashboardRecentLimitAndMonthSelection(t *testing.T) {
 	body = html.UnescapeString(readBody(t, resp))
 	if !strings.Contains(body, "Invalid month") {
 		t.Error("invalid month alert missing")
+	}
+}
+
+func TestDashboardInsightsAndCharts(t *testing.T) {
+	_, ts := testServer(t, testToken)
+	s, _ := newLocalStore(t)
+	acc, err := s.AccountByName("Cash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	savingsID, err := s.AddAccount("Savings", "savings", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := func(name string) int64 {
+		c, err := s.CategoryByName(name)
+		if err != nil {
+			t.Fatalf("category %s: %v", name, err)
+		}
+		return c.ID
+	}
+	add := func(catName string, amount int64, dir, desc, date string) {
+		id := cat(catName)
+		if _, err := s.AddTransaction(model.NewTransaction{
+			AccountID: acc.ID, CategoryID: &id, Amount: amount, Direction: dir,
+			Description: desc, Date: date,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// February baseline.
+	add("Salary", 3000_00, "in", "Feb salary", "2027-02-01")
+	add("Housing", 1000_00, "out", "Feb rent", "2027-02-02")
+	// March: income $3,200, spending $1,570 (plus a $500 transfer to ignore).
+	add("Salary", 3200_00, "in", "Mar salary", "2027-03-01")
+	add("Housing", 1200_00, "out", "Mar rent", "2027-03-02")
+	add("Dining", 300_00, "out", "Dinner", "2027-03-05")
+	add("Transport", 50_00, "out", "Taxi", "2027-03-05")
+	add("Dining", 20_00, "out", "Lunch", "2027-03-10")
+	if _, err := s.AddTransfer(acc.ID, savingsID, 500_00, "2027-03-15", "Monthly savings"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBudget(cat("Dining"), 400_00); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddGoal("Trip", 1000_00, 250_00, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	utilCat := cat("Utilities")
+	if _, err := s.AddBill(model.NewBill{
+		Name: "Internet", AccountID: acc.ID, CategoryID: &utilCat,
+		Amount: 59_99, Frequency: "monthly", NextDue: now.AddDate(0, 0, 2).Format("2006-01-02"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st := pushLocal(t, s, ts.URL, 0, false); st.Revision != 1 {
+		t.Fatalf("push failed: %+v", st)
+	}
+
+	resp := doReq(t, http.MethodGet, ts.URL+"/?month=2027-03", nil, authHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard = %d", resp.StatusCode)
+	}
+	body := html.UnescapeString(readBody(t, resp))
+	for _, want := range []string{
+		// KPI cards, deltas and sparklines.
+		`class="cards kpi"`, "Savings rate", "50%", "gauge",
+		"+$200.00 vs Feb", "+$570.00 vs Feb", "spark-line spark-in", "spark-line spark-out",
+		// Daily spending heatmap.
+		"Daily spending", "heat-grid", "heat-cell heat-4", "heat-cell heat-2", "heat-cell heat-1",
+		"heat-cell heat-quiet", `title="Mar 2 · $1,200.00"`, `title="Mar 5 · $350.00"`,
+		"Peak day", "Mar 2 · $1,200.00", "$523.33", "No-spend days", ">28<",
+		// Category donut.
+		"Spending by category", "donut-svg", "donut-track", "donut-seg seg-1",
+		"<title>Housing: $1,200.00 (76%)</title>", "Top category", "Housing · 76%",
+		"donut-center", "$1,570.00",
+		// Budgets, goals and bills detail.
+		"80%", "close to limit", `class="warn"`,
+		"25%", "Left $750.00",
+		"in 2d",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing %q", want)
+		}
+	}
+	if strings.Contains(body, "ZgotmplZ") || strings.Contains(body, "<script") {
+		t.Error("dashboard contains unsafe output")
 	}
 }
 

@@ -53,7 +53,7 @@
 **Remote & AI (optional)**
 
 - **Self-hosted two-way sync**: push local edits immediately, pull MCP changes automatically, queue offline edits until online, and track state in the TUI bottom bar
-- **Read-only web dashboard**: net worth trend and cash flow charts, selectable month, recent transactions, yearly reports with downloadable monthly/yearly PDFs, Auto/Light/Dark theme switch, plus accounts, transactions, budgets, goals, bills and friends from any browser
+- **Read-only web dashboard**: KPI cards with month-over-month deltas, sparklines and a savings-rate gauge; net worth and cash-flow charts; a daily-spending heatmap calendar; a category donut breakdown; accounts, recent transactions, budgets with usage percentages, goals, bills with due countdowns and friends; selectable month, Auto/Light/Dark theme switch, yearly reports with downloadable monthly/yearly PDFs — all from any browser
 - **MCP endpoint**: the hosted web server exposes MCP tools at `/mcp` so AI clients can query and update your synced finances, with changes syncing back to the desktop app
 
 ## Screenshots

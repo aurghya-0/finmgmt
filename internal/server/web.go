@@ -86,7 +86,9 @@ type budgetRow struct {
 	Available string
 	Remaining string
 	Width     int
+	Pct       int
 	Over      bool
+	Near      bool
 	Rollover  bool
 }
 
@@ -97,10 +99,12 @@ type goalRow struct {
 	Remaining string
 	Due       string
 	Width     int
+	Pct       int
 }
 
 type billRow struct {
 	Due      string
+	When     string
 	Name     string
 	Account  string
 	Amount   string
@@ -110,10 +114,12 @@ type billRow struct {
 }
 
 type categoryRow struct {
-	Name  string
-	Total string
-	Width int
-	Share string
+	Name     string
+	Total    string
+	Width    int
+	Share    string
+	SharePct float64
+	Swatch   int
 }
 
 type partnerRow struct {
@@ -126,43 +132,65 @@ type partnerRow struct {
 
 type dashboardData struct {
 	baseData
-	Month            string
-	MonthLabel       string
-	MonthError       string
-	PrevMonth        string
-	NextMonth        string
-	NetWorth         string
-	Assets           string
-	Liabilities      string
-	Income           string
-	Expenses         string
-	Net              string
-	NetClass         string
-	SavingsRate      int
-	HasIncome        bool
-	NetWorthChange   string
-	NetWorthClass    string
-	HasComposition   bool
-	AssetPct         int
-	LiabilityPct     int
-	NetWorthChart    template.HTML
-	NetWorthRange    string
-	CashFlowChart    template.HTML
-	HasCashFlow      bool
-	CashFlowNet      string
-	CashFlowClass    string
-	CashFlowIncome   string
-	CashFlowExpenses string
-	Accounts         []accountRow
-	Spending         []categoryRow
-	Budgets          []budgetRow
-	Goals            []goalRow
-	Bills            []billRow
-	Recent           []transactionRow
-	Receivable       string
-	Payable          string
-	FriendsNet       string
-	HasFriends       bool
+	Month             string
+	MonthLabel        string
+	MonthError        string
+	PrevMonth         string
+	NextMonth         string
+	NetWorth          string
+	Assets            string
+	Liabilities       string
+	Income            string
+	IncomeDelta       string
+	IncomeDeltaClass  string
+	IncomeSpark       template.HTML
+	Expenses          string
+	ExpenseDelta      string
+	ExpenseDeltaClass string
+	ExpenseSpark      template.HTML
+	Net               string
+	NetClass          string
+	SavingsRate       int
+	SavingsRateWidth  int
+	SavingsClass      string
+	HasSavingsRate    bool
+	HasIncome         bool
+	NetWorthChange    string
+	NetWorthClass     string
+	HasComposition    bool
+	AssetPct          int
+	LiabilityPct      int
+	NetWorthChart     template.HTML
+	NetWorthRange     string
+	CashFlowChart     template.HTML
+	HasCashFlow       bool
+	CashFlowNet       string
+	CashFlowClass     string
+	CashFlowIncome    string
+	CashFlowExpenses  string
+	HasDaily          bool
+	DailyCells        []dailyCell
+	DailyActive       int
+	DailyQuiet        int
+	DailyAvg          string
+	DailyPeak         string
+	DailyPeakDate     string
+	SpendingTotal     string
+	SpendingDonut     template.HTML
+	SpendingTopName   string
+	SpendingTopTotal  string
+	SpendingTopShare  string
+	SpendingCount     int
+	Accounts          []accountRow
+	Spending          []categoryRow
+	Budgets           []budgetRow
+	Goals             []goalRow
+	Bills             []billRow
+	Recent            []transactionRow
+	Receivable        string
+	Payable           string
+	FriendsNet        string
+	HasFriends        bool
 }
 
 type transactionsData struct {
@@ -367,16 +395,57 @@ func buildCategoryRows(items []model.CategoryTotal, total int64, sym string, lim
 				width = 2
 			}
 		}
-		share := 0
+		sharePct := 0.0
 		if total > 0 {
-			share = int(float64(it.Total) / float64(total) * 100)
+			sharePct = float64(it.Total) / float64(total) * 100
 		}
+		share := int(sharePct)
 		rows = append(rows, categoryRow{
 			Name: it.Category, Total: money.Format(it.Total, sym), Width: width,
-			Share: fmt.Sprintf("%d%%", share),
+			Share: fmt.Sprintf("%d%%", share), SharePct: sharePct, Swatch: len(rows)%6 + 1,
 		})
 	}
 	return rows
+}
+
+// buildDonutRows keeps the largest limit categories and groups the rest into
+// an "Other" slice so the chart still accounts for the full total.
+func buildDonutRows(items []model.CategoryTotal, total int64, sym string, limit int) []categoryRow {
+	rows := buildCategoryRows(items, total, sym, 0)
+	if limit > 0 && len(rows) > limit {
+		var rest int64
+		for _, it := range items[limit:] {
+			rest += it.Total
+		}
+		other := categoryRow{Name: "Other", Total: money.Format(rest, sym)}
+		if total > 0 {
+			other.SharePct = float64(rest) / float64(total) * 100
+			other.Share = fmt.Sprintf("%.0f%%", other.SharePct)
+		}
+		rows = append(rows[:limit], other)
+	}
+	for i := range rows {
+		rows[i].Swatch = i%6 + 1
+	}
+	return rows
+}
+
+// monthDelta describes how cur changed from prev, coloured by whether an
+// increase is good (income) or bad (spending).
+func monthDelta(cur, prev int64, prevLabel, sym string, upIsGood bool) (string, string) {
+	d := cur - prev
+	if d == 0 {
+		return "No change vs " + prevLabel, "muted"
+	}
+	delta := money.Format(d, sym)
+	if d > 0 {
+		delta = "+" + delta
+	}
+	class := "neg"
+	if (d > 0) == upIsGood {
+		class = "pos"
+	}
+	return delta + " vs " + prevLabel, class
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -461,9 +530,21 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		data.CashFlowChart = renderCashFlowChart(flow, sym)
 		var flowIn, flowOut int64
+		incomeVals := make([]int64, 0, len(flow))
+		expenseVals := make([]int64, 0, len(flow))
 		for _, m := range flow {
 			flowIn += m.Income
 			flowOut += m.Expense
+			incomeVals = append(incomeVals, m.Income)
+			expenseVals = append(expenseVals, m.Expense)
+		}
+		data.IncomeSpark = renderSparkline(incomeVals, "in")
+		data.ExpenseSpark = renderSparkline(expenseVals, "out")
+		if len(flow) >= 2 {
+			prev, cur := flow[len(flow)-2], flow[len(flow)-1]
+			prevLabel := shortMonthLabel(prev.Month)
+			data.IncomeDelta, data.IncomeDeltaClass = monthDelta(cur.Income, prev.Income, prevLabel, sym, true)
+			data.ExpenseDelta, data.ExpenseDeltaClass = monthDelta(cur.Expense, prev.Expense, prevLabel, sym, false)
 		}
 		if flowIn > 0 || flowOut > 0 {
 			data.HasCashFlow = true
@@ -496,7 +577,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		if summary.Income > 0 {
 			data.HasIncome = true
+			data.HasSavingsRate = true
 			data.SavingsRate = int(float64(net) / float64(summary.Income) * 100)
+			w := min(max(data.SavingsRate, 0), 100)
+			data.SavingsRateWidth = w
+			switch {
+			case data.SavingsRate < 0:
+				data.SavingsClass = "neg"
+			case data.SavingsRate < 20:
+				data.SavingsClass = "warn"
+			default:
+				data.SavingsClass = "pos"
+			}
 		}
 
 		accounts, err := st.AccountBalances()
@@ -518,25 +610,61 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		data.Spending = buildCategoryRows(spending, summary.Expense, sym, 6)
+		data.Spending = buildDonutRows(spending, summary.Expense, sym, 5)
+		data.SpendingTotal = money.Format(summary.Expense, sym)
+		data.SpendingDonut = renderCategoryDonut(data.Spending)
+		if len(data.Spending) > 0 {
+			top := data.Spending[0]
+			data.SpendingTopName = top.Name
+			data.SpendingTopTotal = top.Total
+			data.SpendingTopShare = top.Share
+			data.SpendingCount = len(data.Spending)
+		}
+
+		// Daily spending for the heatmap: outgoing, non-transfer transactions
+		// in the display currency.
+		monthTxs, err := st.Transactions(store.TransactionFilter{Month: month})
+		if err != nil {
+			return err
+		}
+		data.HasDaily = len(monthTxs) > 0
+		if data.HasDaily {
+			days := time.Date(monthTime.Year(), monthTime.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+			daily := make([]int64, days)
+			for _, tx := range monthTxs {
+				if tx.Direction != "out" || tx.TransferGroup != "" || len(tx.Date) < 10 {
+					continue
+				}
+				day, derr := strconv.Atoi(tx.Date[8:10])
+				if derr != nil || day < 1 || day > days {
+					continue
+				}
+				converted, _, cerr := st.ConvertCents(tx.Amount, tx.Currency, display, tx.Date)
+				if cerr != nil {
+					converted = tx.Amount
+				}
+				daily[day-1] += converted
+			}
+			data.DailyCells, data.DailyActive, data.DailyQuiet, data.DailyAvg, data.DailyPeak, data.DailyPeakDate =
+				buildDailyCells(month, daily, sym, now)
+		}
 
 		budgets, err := st.Budgets(month)
 		if err != nil {
 			return err
 		}
 		for _, b := range budgets {
-			width := 0
+			pct := 0
 			if b.Available() > 0 {
-				width = int(float64(b.Spent) / float64(b.Available()) * 100)
-				if width > 100 {
-					width = 100
-				}
+				pct = int(math.Round(float64(b.Spent) / float64(b.Available()) * 100))
 			}
+			width := min(max(pct, 0), 100)
 			data.Budgets = append(data.Budgets, budgetRow{
 				Category: b.Category, Period: b.Period,
 				Spent: money.Format(b.Spent, sym), Available: money.Format(b.Available(), sym),
-				Remaining: money.Format(b.Remaining(), sym), Width: width,
-				Over: b.Spent > b.Available(), Rollover: b.Rollover,
+				Remaining: money.Format(b.Remaining(), sym), Width: width, Pct: pct,
+				Over: b.Spent > b.Available(), Near: pct >= 80 && b.Spent <= b.Available(),
+				Rollover: b.Rollover,
 			})
 		}
 
@@ -545,16 +673,14 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, g := range goals {
-			width := 0
+			pct := 0
 			if g.Target > 0 {
-				width = int(float64(g.Saved) / float64(g.Target) * 100)
-				if width > 100 {
-					width = 100
-				}
+				pct = int(math.Round(float64(g.Saved) / float64(g.Target) * 100))
 			}
 			data.Goals = append(data.Goals, goalRow{
 				Name: g.Name, Saved: money.Format(g.Saved, sym), Target: money.Format(g.Target, sym),
-				Remaining: money.Format(g.Remaining(), sym), Due: g.DueDate, Width: width,
+				Remaining: money.Format(g.Remaining(), sym), Due: g.DueDate,
+				Width: min(max(pct, 0), 100), Pct: pct,
 			})
 		}
 
@@ -569,8 +695,23 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			} else {
 				amount = "-" + amount
 			}
+			when := ""
+			if dueT, derr := time.Parse("2006-01-02", b.NextDue); derr == nil {
+				today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+				diff := int(dueT.Sub(today).Hours() / 24)
+				switch {
+				case diff < 0:
+					when = fmt.Sprintf("overdue %dd", -diff)
+				case diff == 0:
+					when = "due today"
+				case diff == 1:
+					when = "due tomorrow"
+				default:
+					when = fmt.Sprintf("in %dd", diff)
+				}
+			}
 			data.Bills = append(data.Bills, billRow{
-				Due: b.NextDue, Name: b.Name, Account: b.AccountName, Amount: amount,
+				Due: b.NextDue, When: when, Name: b.Name, Account: b.AccountName, Amount: amount,
 				Overdue: b.NextDue < now.Format("2006-01-02"), Inbound: b.Direction == "in",
 				Category: b.CategoryName,
 			})

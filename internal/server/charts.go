@@ -261,3 +261,162 @@ func renderFlowBar(x, baseY, barW, plotH float64, maxV, value int64, class, labe
 		class, x, baseY-barH, barW, barH, html.EscapeString(label), html.EscapeString(money.Format(value, sym)))
 	return b.String()
 }
+
+// renderSparkline draws a tiny trend line for KPI cards, oldest value first.
+// class is "in" or "out" and selects the colour. It returns empty HTML when
+// there is nothing meaningful to plot.
+func renderSparkline(values []int64, class string) template.HTML {
+	if len(values) < 2 {
+		return ""
+	}
+	minV, maxV := values[0], values[0]
+	for _, v := range values {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	if minV == 0 && maxV == 0 {
+		return ""
+	}
+	const w, h, pad = 140.0, 34.0, 4.0
+	plotW, plotH := w-2*pad, h-2*pad
+	pts := make([]string, 0, len(values))
+	var lastX, lastY float64
+	for i, v := range values {
+		x := pad + plotW*float64(i)/float64(len(values)-1)
+		y := pad + plotH/2
+		if maxV != minV {
+			y = pad + plotH*(1-float64(v-minV)/float64(maxV-minV))
+		}
+		pts = append(pts, fmt.Sprintf("%.1f,%.1f", x, y))
+		lastX, lastY = x, y
+	}
+	cls := "out"
+	if class == "in" {
+		cls = "in"
+	}
+	var b strings.Builder
+	b.WriteString(`<svg class="spark" viewBox="0 0 140 34" width="140" height="34" role="img" aria-hidden="true" focusable="false">`)
+	fmt.Fprintf(&b, `<polyline class="spark-line spark-%s" points="%s"/>`, cls, strings.Join(pts, " "))
+	fmt.Fprintf(&b, `<circle class="spark-dot spark-dot-%s" cx="%.1f" cy="%.1f" r="2.6"/>`, cls, lastX, lastY)
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
+// swatchClass cycles a 1-based swatch number into the six category colours.
+func swatchClass(n int) int {
+	n = (n - 1) % 6
+	if n < 0 {
+		n += 6
+	}
+	return n + 1
+}
+
+// renderCategoryDonut draws the spending split as a donut chart. Rows carry
+// SharePct and Swatch values; each segment includes an accessible title.
+func renderCategoryDonut(rows []categoryRow) template.HTML {
+	if len(rows) == 0 {
+		return template.HTML(`<p class="empty">No spending recorded this month.</p>`)
+	}
+	const (
+		cx = 80.0
+		cy = 80.0
+		r  = 52.0
+	)
+	circ := 2 * math.Pi * r
+	var b strings.Builder
+	b.WriteString(`<svg class="donut-svg" viewBox="0 0 160 160" role="img" aria-label="Spending by category">`)
+	fmt.Fprintf(&b, `<circle class="donut-track" cx="%.0f" cy="%.0f" r="%.0f"/>`, cx, cy, r)
+	gap := 0.0
+	if len(rows) > 1 {
+		gap = 2.5
+	}
+	offset := 0.0
+	for _, row := range rows {
+		if row.SharePct <= 0 {
+			continue
+		}
+		seg := circ * row.SharePct / 100
+		draw := seg - gap
+		if draw < 0.5 {
+			draw = seg
+		}
+		fmt.Fprintf(&b, `<circle class="donut-seg seg-%d" cx="%.0f" cy="%.0f" r="%.0f" stroke-dasharray="%.2f %.2f" stroke-dashoffset="%.2f" transform="rotate(-90 %.0f %.0f)"><title>%s: %s (%s)</title></circle>`,
+			swatchClass(row.Swatch), cx, cy, r, draw, circ-draw, -offset, cx, cy,
+			html.EscapeString(row.Name), html.EscapeString(row.Total), html.EscapeString(row.Share))
+		offset += seg
+	}
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
+// dailyCell is one cell of the month's daily-spending heatmap.
+type dailyCell struct {
+	Day   string
+	Class string
+	Title string
+}
+
+// buildDailyCells lays out a month's daily spending as a Monday-first week
+// grid with intensity levels 1-4 scaled to the busiest day. Padding cells at
+// the start and end of the grid have class "heat-empty".
+func buildDailyCells(month string, daily []int64, sym string, now time.Time) (cells []dailyCell, active, quiet int, avg, peak, peakDate string) {
+	t, err := time.Parse("2006-01", month)
+	if err != nil || len(daily) == 0 {
+		return nil, 0, 0, "", "", ""
+	}
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	lead := (int(first.Weekday()) + 6) % 7
+
+	var maxDay, total int64
+	peakIdx := -1
+	for i, v := range daily {
+		if v > 0 {
+			active++
+		} else {
+			quiet++
+		}
+		total += v
+		if v > maxDay {
+			maxDay, peakIdx = v, i
+		}
+	}
+	if active > 0 {
+		avg = money.Format(total/int64(active), sym)
+	}
+	if peakIdx >= 0 {
+		peak = money.Format(maxDay, sym)
+		peakDate = fmt.Sprintf("%s %d", t.Format("Jan"), peakIdx+1)
+	}
+
+	empty := func(n int) {
+		for i := 0; i < n; i++ {
+			cells = append(cells, dailyCell{Class: "heat-cell heat-empty"})
+		}
+	}
+	empty(lead)
+	isCurrent := now.Year() == t.Year() && now.Month() == t.Month()
+	for i, v := range daily {
+		dayNum := i + 1
+		dateLabel := fmt.Sprintf("%s %d", t.Format("Jan"), dayNum)
+		c := dailyCell{Day: strconv.Itoa(dayNum), Class: "heat-cell heat-quiet", Title: dateLabel + " · no spending"}
+		if v > 0 {
+			level := 4
+			if maxDay > 0 {
+				level = int(math.Ceil(float64(v) / float64(maxDay) * 4))
+			}
+			level = min(max(level, 1), 4)
+			c.Class = fmt.Sprintf("heat-cell heat-%d", level)
+			c.Title = dateLabel + " · " + money.Format(v, sym)
+		}
+		if isCurrent && now.Day() == dayNum {
+			c.Class += " today"
+		}
+		cells = append(cells, c)
+	}
+	empty((7 - (lead+len(daily))%7) % 7)
+	return cells, active, quiet, avg, peak, peakDate
+}

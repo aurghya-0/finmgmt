@@ -25,6 +25,12 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
   --warn: #9a640f;
   --btn-ink: #ffffff;
   --radius: 14px;
+  --chart-1: #236b4e;
+  --chart-2: #c9873a;
+  --chart-3: #4a7fb5;
+  --chart-4: #b45a7c;
+  --chart-5: #7b6bb0;
+  --chart-6: #8a9a5b;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="auto"] {
@@ -41,6 +47,12 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
     --neg: #ef8d81;
     --warn: #e3b264;
     --btn-ink: #101611;
+    --chart-1: #6bc79a;
+    --chart-2: #e3b264;
+    --chart-3: #7fb3ea;
+    --chart-4: #ef8d81;
+    --chart-5: #b59ce6;
+    --chart-6: #a6c26b;
   }
 }
 :root[data-theme="dark"] {
@@ -57,6 +69,12 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
   --neg: #ef8d81;
   --warn: #e3b264;
   --btn-ink: #101611;
+  --chart-1: #6bc79a;
+  --chart-2: #e3b264;
+  --chart-3: #7fb3ea;
+  --chart-4: #ef8d81;
+  --chart-5: #b59ce6;
+  --chart-6: #a6c26b;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line) transparent; }
@@ -105,6 +123,7 @@ h2 { font-size: 14px; font-weight: 650; letter-spacing: .01em; margin: 0; }
 .sub { color: var(--muted); margin: 0 0 20px; }
 .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 11px; font-weight: 650; color: var(--muted); margin: 0 0 6px; }
 .cards { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+.cards.kpi { grid-template-columns: 1.5fr 1fr 1fr 1fr; }
 .cards.four { grid-template-columns: repeat(4, 1fr); }
 .cards.three { grid-template-columns: repeat(3, 1fr); }
 .card {
@@ -177,6 +196,68 @@ progress.over::-moz-progress-bar { background: var(--neg); }
 .chart-legend .swatch.out { background: var(--neg); }
 .chart-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
 .chart-note .pos, .chart-note .neg { font-weight: 650; }
+.spark { display: block; width: 100%; max-width: 150px; height: 32px; margin-top: 10px; overflow: visible; }
+.spark-line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.spark-in { stroke: var(--pos); }
+.spark-out { stroke: var(--neg); }
+.spark-dot { stroke: var(--surface); stroke-width: 1.5; }
+.spark-dot-in { fill: var(--pos); }
+.spark-dot-out { fill: var(--neg); }
+.gauge { height: 7px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin: 10px 0 9px; }
+.gauge span { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+.gauge .pos { background: var(--pos); }
+.gauge .warn { background: var(--warn); }
+.gauge .neg { background: var(--neg); }
+progress.warn::-webkit-progress-value { background: var(--warn); }
+progress.warn::-moz-progress-bar { background: var(--warn); }
+.grid2.equal { align-items: stretch; }
+.grid2.equal > .card.panel { display: flex; flex-direction: column; margin-bottom: 0; }
+.heat-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-top: 2px; }
+.heat-dow { text-align: center; font-size: 11px; font-weight: 650; color: var(--muted); padding-bottom: 2px; }
+.heat-cell, .heat-empty, .heat-quiet, .heat-1, .heat-2, .heat-3, .heat-4 {
+  aspect-ratio: 2 / 1; border-radius: 7px; display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-2);
+  min-height: 30px;
+}
+.heat-empty { background: transparent; }
+.heat-quiet { background: var(--surface-2); color: var(--muted); opacity: .78; }
+.heat-1 { background: color-mix(in srgb, var(--neg) 16%, var(--surface-2)); color: var(--ink); }
+.heat-2 { background: color-mix(in srgb, var(--neg) 34%, var(--surface-2)); color: var(--ink); }
+.heat-3 { background: color-mix(in srgb, var(--neg) 56%, var(--surface-2)); color: var(--ink); }
+.heat-4 { background: color-mix(in srgb, var(--neg) 86%, var(--surface-2)); color: var(--surface); }
+.heat-cell.today { box-shadow: inset 0 0 0 2px var(--accent); }
+.heat-legend { display: flex; align-items: center; gap: 5px; margin-top: 12px; font-size: 11px; color: var(--muted); }
+.heat-legend .sw { width: 14px; height: 11px; min-height: 0; aspect-ratio: auto; border-radius: 3px; display: inline-block; }
+.stat-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line); }
+.heat-card .stat-row { margin-top: 16px; }
+.stat-row .stat-label { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 650; margin-bottom: 2px; }
+.stat-row strong { font-size: 14px; }
+.donut-wrap { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; flex: 1; }
+.donut { position: relative; width: 152px; height: 152px; flex: 0 0 auto; }
+.donut svg { display: block; width: 100%; height: 100%; }
+.donut-track { fill: none; stroke: var(--surface-2); stroke-width: 16; }
+.donut-seg { fill: none; stroke-width: 16; transition: stroke-width 120ms ease; }
+.donut-seg:hover { stroke-width: 19; }
+.seg-1 { stroke: var(--chart-1); }
+.seg-2 { stroke: var(--chart-2); }
+.seg-3 { stroke: var(--chart-3); }
+.seg-4 { stroke: var(--chart-4); }
+.seg-5 { stroke: var(--chart-5); }
+.seg-6 { stroke: var(--chart-6); }
+.donut-center { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; pointer-events: none; }
+.donut-center span { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+.donut-center strong { display: block; font-size: 14px; letter-spacing: -.01em; margin-top: 1px; white-space: nowrap; }
+.donut-legend { flex: 1; min-width: 190px; display: grid; gap: 8px; align-content: center; }
+.legend-row { display: grid; grid-template-columns: 10px 1fr auto auto; gap: 9px; align-items: center; font-size: 13px; }
+.legend-row .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+.legend-row .legend-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend-row .muted { min-width: 32px; text-align: right; }
+.dot.seg-1 { background: var(--chart-1); }
+.dot.seg-2 { background: var(--chart-2); }
+.dot.seg-3 { background: var(--chart-3); }
+.dot.seg-4 { background: var(--chart-4); }
+.dot.seg-5 { background: var(--chart-5); }
+.dot.seg-6 { background: var(--chart-6); }
 tbody tr td { transition: background-color 160ms ease; }
 tbody tr:hover td { background: var(--surface-2); }
 .filters {
@@ -229,16 +310,18 @@ footer {
 .login-card .field { margin: 16px 0; }
 .login-card button.btn { width: 100%; }
 @media (max-width: 860px) {
-  .cards, .cards.four, .cards.three { grid-template-columns: 1fr 1fr; }
+  .cards, .cards.kpi, .cards.four, .cards.three { grid-template-columns: 1fr 1fr; }
   .cards .hero { grid-column: 1 / -1; }
   .grid2, .charts-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
   .wrap { padding: 0 14px 30px; }
-  .cards, .cards.four, .cards.three { grid-template-columns: 1fr; }
+  .cards, .cards.kpi, .cards.four, .cards.three { grid-template-columns: 1fr; }
   .metric { font-size: 23px; }
   nav { margin-left: 0; width: 100%; }
   .chart-axis { font-size: 15px; }
+  .stat-row { grid-template-columns: 1fr; gap: 8px; }
+  .heat-cell, .heat-empty, .heat-quiet, .heat-1, .heat-2, .heat-3, .heat-4 { font-size: 11px; border-radius: 5px; min-height: 24px; }
 }
 @media (max-width: 620px) {
   .tx-recent { min-width: 0; width: 100%; }
@@ -297,7 +380,7 @@ const dashboardPage = `{{define "content"}}
   <div class="alert">No snapshot has been synced yet. Run <strong>finmgmt sync</strong> from your computer to publish your data.</div>
   {{end}}
 
-  <section class="cards" aria-label="Summary">
+  <section class="cards kpi" aria-label="Summary">
     <div class="card hero">
       <p class="eyebrow">Net worth</p>
       <div class="metric">{{.NetWorth}}</div>
@@ -313,12 +396,22 @@ const dashboardPage = `{{define "content"}}
     <div class="card">
       <p class="eyebrow">Income · {{.MonthLabel}}</p>
       <div class="metric small pos">{{.Income}}</div>
-      <p class="note">Money in this month</p>
+      {{if .IncomeDelta}}<p class="delta {{.IncomeDeltaClass}}">{{.IncomeDelta}}</p>{{end}}
+      {{if .IncomeSpark}}{{.IncomeSpark}}{{end}}
     </div>
     <div class="card">
       <p class="eyebrow">Spending · {{.MonthLabel}}</p>
       <div class="metric small">{{.Expenses}}</div>
-      <p class="note">Net <span class="{{.NetClass}}">{{.Net}}</span>{{if .HasIncome}} · Savings {{.SavingsRate}}%{{end}}</p>
+      {{if .ExpenseDelta}}<p class="delta {{.ExpenseDeltaClass}}">{{.ExpenseDelta}}</p>{{end}}
+      {{if .ExpenseSpark}}{{.ExpenseSpark}}{{end}}
+    </div>
+    <div class="card">
+      <p class="eyebrow">Savings rate</p>
+      <div class="metric small {{if .HasSavingsRate}}{{.SavingsClass}}{{else}}muted{{end}}">{{if .HasSavingsRate}}{{.SavingsRate}}%{{else}}—{{end}}</div>
+      {{if .HasSavingsRate}}
+      <div class="gauge" role="img" aria-label="Savings rate {{.SavingsRate}} percent"><span class="{{.SavingsClass}}" style="width: {{.SavingsRateWidth}}%"></span></div>
+      <p class="note">Net <span class="{{.NetClass}}">{{.Net}}</span> kept this month</p>
+      {{else}}<p class="note">No income recorded this month</p>{{end}}
     </div>
   </section>
 
@@ -342,6 +435,65 @@ const dashboardPage = `{{define "content"}}
       {{if .HasCashFlow}}<p class="chart-note">6-month net <span class="{{.CashFlowClass}}">{{.CashFlowNet}}</span> · In {{.CashFlowIncome}} · Out {{.CashFlowExpenses}}</p>{{end}}
     </div>
   </section>
+
+  <div class="grid2 equal" aria-label="Spending insights">
+    <section class="card panel heat-card">
+      <div class="panel-head">
+        <h2>Daily spending</h2>
+        <span class="muted">{{.MonthLabel}}</span>
+      </div>
+      {{if .HasDaily}}
+      <div class="heat-grid" role="group" aria-label="Daily spending for {{.MonthLabel}}">
+        <span class="heat-dow">Mo</span><span class="heat-dow">Tu</span><span class="heat-dow">We</span><span class="heat-dow">Th</span><span class="heat-dow">Fr</span><span class="heat-dow">Sa</span><span class="heat-dow">Su</span>
+        {{range .DailyCells}}<span class="{{.Class}}" title="{{.Title}}">{{.Day}}</span>{{end}}
+      </div>
+      <div class="heat-legend" aria-hidden="true">
+        <span>Less</span>
+        <span class="sw heat-quiet"></span>
+        <span class="sw heat-1"></span>
+        <span class="sw heat-2"></span>
+        <span class="sw heat-3"></span>
+        <span class="sw heat-4"></span>
+        <span>More</span>
+      </div>
+      <div class="stat-row">
+        <div><span class="stat-label">Avg / active day</span><strong>{{.DailyAvg}}</strong></div>
+        <div><span class="stat-label">Peak day</span><strong>{{if .DailyPeakDate}}{{.DailyPeakDate}} · {{.DailyPeak}}{{else}}No spending{{end}}</strong></div>
+        <div><span class="stat-label">No-spend days</span><strong>{{.DailyQuiet}}</strong></div>
+      </div>
+      {{else}}<p class="empty">No transactions in {{.MonthLabel}} yet.</p>{{end}}
+    </section>
+
+    <section class="card panel">
+      <div class="panel-head">
+        <h2>Spending by category</h2>
+        <span class="muted">{{.MonthLabel}}</span>
+      </div>
+      {{if .Spending}}
+      <div class="donut-wrap">
+        <div class="donut">
+          {{.SpendingDonut}}
+          <div class="donut-center"><span>Total</span><strong>{{.SpendingTotal}}</strong></div>
+        </div>
+        <div class="donut-legend">
+          {{range .Spending}}
+          <div class="legend-row">
+            <span class="dot seg-{{.Swatch}}"></span>
+            <span class="legend-name">{{.Name}}</span>
+            <strong>{{.Total}}</strong>
+            <span class="muted">{{.Share}}</span>
+          </div>
+          {{end}}
+        </div>
+      </div>
+      <div class="stat-row">
+        <div><span class="stat-label">Top category</span><strong>{{.SpendingTopName}} · {{.SpendingTopShare}}</strong></div>
+        <div><span class="stat-label">Largest spend</span><strong>{{.SpendingTopTotal}}</strong></div>
+        <div><span class="stat-label">Categories</span><strong>{{.SpendingCount}}</strong></div>
+      </div>
+      {{else}}<p class="empty">No spending recorded this month.</p>{{end}}
+    </section>
+  </div>
 
   <div class="grid2">
     <div>
@@ -391,22 +543,6 @@ const dashboardPage = `{{define "content"}}
         </div>
         {{else}}<p class="empty">No transactions yet.</p>{{end}}
       </section>
-
-      <section class="card panel">
-        <div class="panel-head">
-          <h2>Spending by category</h2>
-          <span class="muted">{{.MonthLabel}}</span>
-        </div>
-        {{if .Spending}}
-          {{range .Spending}}
-          <div class="bar-row">
-            <span>{{.Name}}</span>
-            <progress max="100" value="{{.Width}}" aria-label="{{.Name}} share"></progress>
-            <span><strong>{{.Total}}</strong> <span class="muted">{{.Share}}</span></span>
-          </div>
-          {{end}}
-        {{else}}<p class="empty">No spending recorded this month.</p>{{end}}
-      </section>
     </div>
 
     <div>
@@ -415,7 +551,7 @@ const dashboardPage = `{{define "content"}}
         {{if .Bills}}
           {{range .Bills}}
           <div class="kv">
-            <span><strong>{{.Name}}</strong><br><span class="muted">{{.Due}} · {{.Account}}{{if .Overdue}} · <span class="warn">overdue</span>{{end}}</span></span>
+            <span><strong>{{.Name}}</strong><br><span class="muted">{{.Due}} · {{.Account}}{{if .When}} · <span class="{{if .Overdue}}warn{{else}}muted{{end}}">{{.When}}</span>{{end}}</span></span>
             <span class="{{if .Inbound}}pos{{end}}">{{.Amount}}</span>
           </div>
           {{end}}
@@ -429,10 +565,10 @@ const dashboardPage = `{{define "content"}}
           <div style="padding:7px 0">
             <div class="bar-row" style="padding:0 0 4px; grid-template-columns: 1fr auto">
               <span><strong>{{.Category}}</strong>{{if .Rollover}} <span class="tag">rollover</span>{{end}}</span>
-              <span class="muted">{{.Spent}} / {{.Available}}</span>
+              <span class="muted">{{.Spent}} / {{.Available}} · {{.Pct}}%</span>
             </div>
-            <progress max="100" value="{{.Width}}" aria-label="{{.Category}} budget"{{if .Over}} class="over"{{end}}></progress>
-            <div class="note" style="margin-top:4px">{{if .Over}}Over by <span class="neg">{{.Remaining}}</span>{{else}}Left {{.Remaining}}{{end}}</div>
+            <progress max="100" value="{{.Width}}" aria-label="{{.Category}} budget"{{if .Over}} class="over"{{else if .Near}} class="warn"{{end}}></progress>
+            <div class="note" style="margin-top:4px">{{if .Over}}Over by <span class="neg">{{.Remaining}}</span>{{else}}Left {{.Remaining}}{{if .Near}} · <span class="warn">close to limit</span>{{end}}{{end}}</div>
           </div>
           {{end}}
         {{else}}<p class="empty">No budgets set.</p>{{end}}
@@ -444,10 +580,11 @@ const dashboardPage = `{{define "content"}}
           {{range .Goals}}
           <div style="padding:7px 0">
             <div class="bar-row" style="padding:0 0 4px; grid-template-columns: 1fr auto">
-              <span><strong>{{.Name}}</strong>{{if .Due}} <span class="muted">· {{.Due}}</span>{{end}}</span>
-              <span class="muted">{{.Saved}} / {{.Target}}</span>
+              <span><strong>{{.Name}}</strong></span>
+              <span class="muted">{{.Saved}} / {{.Target}} · {{.Pct}}%</span>
             </div>
             <progress max="100" value="{{.Width}}" aria-label="{{.Name}} progress"></progress>
+            <div class="note" style="margin-top:4px">Left {{.Remaining}}{{if .Due}} · due {{.Due}}{{end}}</div>
           </div>
           {{end}}
         {{else}}<p class="empty">No savings goals yet.</p>{{end}}
