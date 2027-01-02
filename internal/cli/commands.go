@@ -432,12 +432,12 @@ func cmdReport(args []string) error {
 	fromFlag := fs.String("from", "", "first month of a range (YYYY-MM)")
 	toFlag := fs.String("to", "", "last month of a range (YYYY-MM)")
 	trendN := fs.Int("trend", 6, "months of trend history (0 = off)")
-	pdfOut := fs.String("pdf", "", "write a PDF report to this file (monthly report only)")
+	pdfOut := fs.String("pdf", "", "write a PDF report to this file (month or year report)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *pdfOut != "" && (*yearFlag != "" || *fromFlag != "" || *toFlag != "") {
-		return errors.New("report: -pdf exports a single month; use -month instead of -year/-from/-to")
+	if *pdfOut != "" && (*fromFlag != "" || *toFlag != "") {
+		return errors.New("report: -pdf supports -month or -year, not -from/-to")
 	}
 	s, err := open()
 	if err != nil {
@@ -450,6 +450,13 @@ func cmdReport(args []string) error {
 	case *yearFlag != "":
 		if _, err := time.Parse("2006", *yearFlag); err != nil {
 			return fmt.Errorf("invalid year %q (use YYYY)", *yearFlag)
+		}
+		if *pdfOut != "" {
+			if err := pdfreport.WriteYear(s, *yearFlag, *pdfOut); err != nil {
+				return err
+			}
+			fmt.Printf("Wrote PDF report for %s to %s\n", *yearFlag, *pdfOut)
+			return nil
 		}
 		return reportRange(s, *yearFlag+"-01", *yearFlag+"-12", sym)
 	case *fromFlag != "" || *toFlag != "":

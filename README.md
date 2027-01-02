@@ -40,7 +40,7 @@
 **Insights**
 
 - **Reports**: monthly summary, category breakdown, net worth (assets vs liabilities), savings rate, 6-month trend with sparklines, full-year and range reports
-- **PDF monthly reports**: printable statements with summary cards, assets vs liabilities, category breakdowns, budgets, trend and every transaction
+- **PDF reports**: printable monthly statements with summary cards, assets vs liabilities, category breakdowns, budgets, trend and every transaction, plus annual summaries
 
 **Terminal-first**
 
@@ -53,7 +53,7 @@
 **Remote & AI (optional)**
 
 - **Self-hosted two-way sync**: push local edits immediately, pull MCP changes automatically, queue offline edits until online, and track state in the TUI bottom bar
-- **Read-only web dashboard**: net worth trend and cash flow charts, Auto/Light/Dark theme switch, plus accounts, transactions, budgets, goals, bills and friends from any browser
+- **Read-only web dashboard**: net worth trend and cash flow charts, selectable month, recent transactions, yearly reports with downloadable monthly/yearly PDFs, Auto/Light/Dark theme switch, plus accounts, transactions, budgets, goals, bills and friends from any browser
 - **MCP endpoint**: the hosted web server exposes MCP tools at `/mcp` so AI clients can query and update your synced finances, with changes syncing back to the desktop app
 
 ## Screenshots
@@ -232,7 +232,7 @@ finmgmt goal rm 1
 finmgmt report
 finmgmt report -month 2027-01 -trend 12
 finmgmt report -month 2027-01 -pdf report.pdf
-finmgmt report -year 2027
+finmgmt report -year 2027 -pdf annual.pdf
 finmgmt report -from 2027-01 -to 2027-06
 finmgmt forecast -days 30
 
@@ -302,7 +302,7 @@ Friends you mention in a split, loan or borrowing are saved automatically and ca
 
 ### PDF reports
 
-`finmgmt report -month 2027-01 -pdf report.pdf` writes a printable monthly statement: income, expense and net cards, net worth, spending and income by category, budgets, the six-month trend and the full transaction list. In the TUI, press `p` on the Reports screen to save it under `~/finmgmt/reports/`.
+`finmgmt report -month 2027-01 -pdf report.pdf` writes a printable monthly statement: income, expense and net cards, net worth, spending and income by category, budgets, the six-month trend and the full transaction list. `finmgmt report -year 2027 -pdf annual.pdf` writes an annual report with monthly totals and yearly category breakdowns. In the TUI, press `p` on the Reports screen to save the monthly report under `~/finmgmt/reports/`.
 
 Long reports paginate automatically, with the table header repeated on every page and a page number in the footer.
 
@@ -379,7 +379,7 @@ sudo docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --
 
 The mirror database lives in the `finmgmt-data` Docker volume. To set it up manually instead, write `FINMGMT_DOMAIN` and `FINMGMT_SERVER_TOKEN` into `deploy/.env`, then run `docker compose -f deploy/docker-compose.yml [-f deploy/docker-compose.caddy.yml] --env-file deploy/.env up -d --build` from the repository root.
 
-The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with sidecars `server.db.meta.json` for revision metadata and `server.db.ops.json` for pending MCP operation logs, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview), `/transactions` (search/filter), `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The web dashboard itself is read-only; updates can come from MCP write tools or from synced CLI/TUI snapshots.
+The server stores its mirror at `<data dir>/server.db` (`-db` overrides) with sidecars `server.db.meta.json` for revision metadata and `server.db.ops.json` for pending MCP operation logs, and persists backups of replaced snapshots as `server.db.prev` only during a swap. **Web dashboard endpoints:** `/` (overview with selectable `?month=YYYY-MM` and the five most recent transactions), `/transactions` (search/filter), `/reports` (yearly summaries and category totals with `?year=YYYY`), `/reports/monthly.pdf?month=YYYY-MM`, `/reports/yearly.pdf?year=YYYY`, `/friends`. When a token is configured, the web UI uses a login form and cookie session; API and MCP clients use `Authorization: Bearer TOKEN`. `GET /healthz` is public. The web dashboard itself is read-only; updates can come from MCP write tools or from synced CLI/TUI snapshots.
 
 **MCP**
 

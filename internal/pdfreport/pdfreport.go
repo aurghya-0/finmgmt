@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,9 +18,11 @@ import (
 	"github.com/aurghya-0/finmgmt/internal/store"
 )
 
-// Report is the data behind one month's PDF report.
+// Report is the data behind one month's or one year's PDF report. Year is set
+// for annual reports and Month is empty.
 type Report struct {
-	Month        string // YYYY-MM
+	Month        string // YYYY-MM (monthly report)
+	Year         string // YYYY (annual report)
 	Currency     string // ISO code, e.g. USD
 	Symbol       string // display symbol, e.g. $
 	Generated    time.Time
@@ -32,6 +35,7 @@ type Report struct {
 	Budgets      []model.Budget
 	Trend        []model.MonthSummary
 	Transactions []model.Transaction
+	Months       []model.MonthSummary // 12 months for annual reports
 }
 
 // Build collects everything the report for month needs from the store.
@@ -78,12 +82,60 @@ func Build(s *store.Store, month string, generated time.Time) (Report, error) {
 	return rep, nil
 }
 
+// normalizeYear validates YYYY and returns the canonical four-digit year.
+func normalizeYear(year string) (string, error) {
+	year = strings.TrimSpace(year)
+	if len(year) != 4 {
+		return "", fmt.Errorf("invalid year %q (use YYYY)", year)
+	}
+	n, err := strconv.Atoi(year)
+	if err != nil || n < 1900 || n > 9999 {
+		return "", fmt.Errorf("invalid year %q (use YYYY)", year)
+	}
+	return year, nil
+}
+
+// BuildYear collects everything the annual report for year needs from the
+// store.
+func BuildYear(s *store.Store, year string, generated time.Time) (Report, error) {
+	year, err := normalizeYear(year)
+	if err != nil {
+		return Report{}, err
+	}
+	rep := Report{
+		Year:      year,
+		Currency:  s.Currency(),
+		Symbol:    s.CurrencySymbol(),
+		Generated: generated,
+	}
+	months, err := s.MonthlyTotals(12, year+"-12")
+	if err != nil {
+		return rep, err
+	}
+	rep.Months = months
+	for _, m := range months {
+		rep.Summary.Income += m.Income
+		rep.Summary.Expense += m.Expense
+	}
+	if rep.Expenses, err = s.CategoryBreakdownYear(year, "out"); err != nil {
+		return rep, err
+	}
+	if rep.Income, err = s.CategoryBreakdownYear(year, "in"); err != nil {
+		return rep, err
+	}
+	if rep.Assets, rep.Liabilities, err = s.NetWorthTotalsAt(year + "-12-31"); err != nil {
+		return rep, err
+	}
+	rep.NetWorth = rep.Assets - rep.Liabilities
+	return rep, nil
+}
+
 // Render lays the report out and returns the PDF document.
 func Render(rep Report) ([]byte, error) {
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.SetMargins(marginL, marginT, marginR)
 	pdf.SetAutoPageBreak(true, marginB)
-	pdf.SetTitle("finmgmt monthly report - "+monthName(rep.Month), true)
+	pdf.SetTitle("finmgmt "+reportPeriodLabel(rep)+" report - "+reportPeriodName(rep), true)
 	pdf.SetAuthor("finmgmt", false)
 	pdf.SetCreator("finmgmt", false)
 	pdf.SetCreationDate(rep.Generated)
@@ -114,6 +166,20 @@ func Write(s *store.Store, month, path string) error {
 	if err != nil {
 		return err
 	}
+	return writeReport(rep, path)
+}
+
+// WriteYear renders year's annual report and saves it as a PDF at path,
+// creating the parent directory if needed.
+func WriteYear(s *store.Store, year, path string) error {
+	rep, err := BuildYear(s, year, time.Now())
+	if err != nil {
+		return err
+	}
+	return writeReport(rep, path)
+}
+
+func writeReport(rep Report, path string) error {
 	data, err := Render(rep)
 	if err != nil {
 		return err
@@ -132,6 +198,20 @@ func monthEnd(month string) string {
 		return month
 	}
 	return time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+}
+
+func reportPeriodLabel(rep Report) string {
+	if rep.Year != "" {
+		return "annual"
+	}
+	return "monthly"
+}
+
+func reportPeriodName(rep Report) string {
+	if rep.Year != "" {
+		return rep.Year
+	}
+	return monthName(rep.Month)
 }
 
 func monthName(month string) string { return formatMonth(month, "January 2006") }
@@ -214,7 +294,12 @@ func (r *renderer) header() {
 	r.font("", 8.5)
 	r.textColor(muted)
 	p.CellFormat(60, 6, r.text("personal finance"), "", 0, "L", false, 0, "")
-	p.CellFormat(contentW-83, 6, r.text(monthName(r.rep.Month)+"  ·  Monthly Report"), "", 1, "R", false, 0, "")
+	reportName := reportPeriodName(r.rep)
+	reportKind := "Monthly Report"
+	if r.rep.Year != "" {
+		reportKind = "Annual Report"
+	}
+	p.CellFormat(contentW-83, 6, r.text(reportName+"  ·  "+reportKind), "", 1, "R", false, 0, "")
 	r.drawColor(rule)
 	p.SetLineWidth(0.3)
 	p.Line(marginL, p.GetY()+0.5, pageW-marginR, p.GetY()+0.5)
@@ -235,6 +320,15 @@ func (r *renderer) footer() {
 }
 
 func (r *renderer) body() {
+	if r.rep.Year != "" {
+		r.annualTitleBlock()
+		r.cards()
+		r.facts()
+		r.monthsSection()
+		r.categorySection("Spending by category", r.rep.Expenses, bad)
+		r.categorySection("Income by category", r.rep.Income, good)
+		return
+	}
 	r.titleBlock()
 	r.cards()
 	r.facts()
@@ -253,6 +347,26 @@ func (r *renderer) titleBlock() {
 	r.font("B", 15)
 	r.textColor(accent)
 	p.CellFormat(contentW, 9, r.text(monthName(r.rep.Month)), "", 1, "L", false, 0, "")
+	r.font("", 9)
+	r.textColor(muted)
+	currency := r.rep.Currency
+	if currency == "" {
+		currency = r.rep.Symbol
+	}
+	p.CellFormat(contentW, 6,
+		r.text(fmt.Sprintf("Generated %s  ·  All amounts in %s", r.rep.Generated.Format("2 Jan 2006 15:04"), currency)),
+		"", 1, "L", false, 0, "")
+	p.Ln(2)
+}
+
+func (r *renderer) annualTitleBlock() {
+	p := r.pdf
+	r.font("B", 26)
+	r.textColor(ink)
+	p.CellFormat(contentW, 12, r.text("Annual Report"), "", 1, "L", false, 0, "")
+	r.font("B", 15)
+	r.textColor(accent)
+	p.CellFormat(contentW, 9, r.text(r.rep.Year), "", 1, "L", false, 0, "")
 	r.font("", 9)
 	r.textColor(muted)
 	currency := r.rep.Currency
@@ -306,7 +420,11 @@ func (r *renderer) facts() {
 	if r.rep.Summary.Income > 0 {
 		parts = append(parts, fmt.Sprintf("Savings rate %.0f%% of income", savingsRate(r.rep.Summary)))
 	}
-	parts = append(parts, "Net worth "+money.Format(r.rep.NetWorth, r.rep.Symbol)+" at month end")
+	netWorthWhen := "at month end"
+	if r.rep.Year != "" {
+		netWorthWhen = "at year end"
+	}
+	parts = append(parts, "Net worth "+money.Format(r.rep.NetWorth, r.rep.Symbol)+" "+netWorthWhen)
 	p.CellFormat(contentW, 5, r.text(strings.Join(parts, "   ·   ")), "", 1, "L", false, 0, "")
 	r.font("B", 8)
 	r.textColor(muted)
@@ -410,6 +528,38 @@ func (r *renderer) fit(s string, maxW float64) string {
 		runes = runes[:len(runes)-1]
 	}
 	return string(runes) + "..."
+}
+
+func (r *renderer) monthsSection() {
+	if len(r.rep.Months) == 0 {
+		return
+	}
+	r.sectionTitle("Monthly breakdown")
+	cols := []col{
+		{"MONTH", 38, "L"},
+		{"INCOME", 38, "R"},
+		{"EXPENSES", 38, "R"},
+		{"NET", 38, "R"},
+		{"SAVINGS", 26, "R"},
+	}
+	r.tableHead(cols)
+	for i, m := range r.rep.Months {
+		c := good
+		if m.Net() < 0 {
+			c = bad
+		}
+		savings := "-"
+		if m.Income > 0 {
+			savings = fmt.Sprintf("%.0f%%", savingsRate(m))
+		}
+		r.tableRow(cols, []string{
+			formatMonth(m.Month, "January"),
+			money.Format(m.Income, r.rep.Symbol),
+			money.Format(m.Expense, r.rep.Symbol),
+			signed(m.Net(), r.rep.Symbol),
+			savings,
+		}, &c, i%2 == 1)
+	}
 }
 
 func (r *renderer) categorySection(title string, items []model.CategoryTotal, c rgb) {

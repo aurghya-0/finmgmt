@@ -212,6 +212,9 @@ func (s *Server) routes() http.Handler {
 
 	mux.Handle("GET /{$}", s.requireWebAuth(http.HandlerFunc(s.handleDashboard)))
 	mux.Handle("GET /transactions", s.requireWebAuth(http.HandlerFunc(s.handleTransactions)))
+	mux.Handle("GET /reports", s.requireWebAuth(http.HandlerFunc(s.handleReports)))
+	mux.Handle("GET /reports/monthly.pdf", s.requireWebAuth(http.HandlerFunc(s.handleMonthlyReportPDF)))
+	mux.Handle("GET /reports/yearly.pdf", s.requireWebAuth(http.HandlerFunc(s.handleYearlyReportPDF)))
 	mux.Handle("GET /friends", s.requireWebAuth(http.HandlerFunc(s.handleFriends)))
 
 	return securityHeaders(mux)

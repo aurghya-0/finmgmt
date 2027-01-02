@@ -61,6 +61,16 @@ func (s *Store) MonthSummary(month string) (model.MonthSummary, error) {
 // CategoryBreakdown totals transactions per category for a month in the
 // display currency, largest first. direction is "in" or "out".
 func (s *Store) CategoryBreakdown(month, direction string) ([]model.CategoryTotal, error) {
+	return s.categoryBreakdown(`substr(l.date, 1, 7) = ?`, direction, month)
+}
+
+// CategoryBreakdownYear totals transactions per category for a calendar year
+// (YYYY) in the display currency, largest first.
+func (s *Store) CategoryBreakdownYear(year, direction string) ([]model.CategoryTotal, error) {
+	return s.categoryBreakdown(`substr(l.date, 1, 4) = ?`, direction, year)
+}
+
+func (s *Store) categoryBreakdown(dateWhere, direction, dateValue string) ([]model.CategoryTotal, error) {
 	display := s.DisplayCurrency()
 	rows, err := s.DB.Query(`
 		SELECT l.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(c.kind, 'expense'),
@@ -68,8 +78,8 @@ func (s *Store) CategoryBreakdown(month, direction string) ([]model.CategoryTota
 		FROM (`+categoryLegsSQL+`) l
 		JOIN accounts a ON a.id = l.account_id
 		LEFT JOIN categories c ON c.id = l.category_id
-		WHERE substr(l.date, 1, 7) = ? AND l.direction = ? AND l.transfer_group IS NULL
-		ORDER BY l.category_id`, month, direction)
+		WHERE `+dateWhere+` AND l.direction = ? AND l.transfer_group IS NULL
+		ORDER BY l.category_id`, dateValue, direction)
 	if err != nil {
 		return nil, err
 	}

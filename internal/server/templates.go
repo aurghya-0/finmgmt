@@ -23,6 +23,7 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
   --pos: #1d7a50;
   --neg: #b43b31;
   --warn: #9a640f;
+  --btn-ink: #ffffff;
   --radius: 14px;
 }
 @media (prefers-color-scheme: dark) {
@@ -39,6 +40,7 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
     --pos: #6bc79a;
     --neg: #ef8d81;
     --warn: #e3b264;
+    --btn-ink: #101611;
   }
 }
 :root[data-theme="dark"] {
@@ -54,6 +56,7 @@ const layoutTemplate = `{{define "layout"}}<!doctype html>
   --pos: #6bc79a;
   --neg: #ef8d81;
   --warn: #e3b264;
+  --btn-ink: #101611;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; scrollbar-color: var(--line) transparent; }
@@ -183,13 +186,30 @@ tbody tr:hover td { background: var(--surface-2); }
 }
 .field { display: grid; gap: 4px; min-width: 130px; flex: 1; }
 .field label { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
-input, select, button.btn {
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 20px; }
+.page-head .sub { margin-bottom: 0; }
+.month-picker { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.month-picker a {
+  font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+}
+.month-picker a:hover { color: var(--ink); background: var(--surface-2); }
+.month-picker input[type="month"] { width: 158px; }
+.month-picker input[type="number"] { width: 98px; }
+.report-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.table-link { color: var(--accent); text-decoration: none; font-size: 13px; font-weight: 650; }
+.table-link:hover { text-decoration: underline; }
+.report-table { min-width: 530px; }
+input, select, button.btn, a.btn {
   font: inherit; font-size: 14px; color: var(--ink); background: var(--bg);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 38px;
 }
-button.btn { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; cursor: pointer; padding: 8px 16px; }
-button.btn:hover { filter: brightness(1.06); }
-@media (prefers-color-scheme: dark) { button.btn { color: #101611; } }
+button.btn, a.btn {
+  background: var(--accent); color: var(--btn-ink); border-color: transparent;
+  font-weight: 600; cursor: pointer; padding: 8px 16px;
+  display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+}
+button.btn:hover, a.btn:hover { filter: brightness(1.06); text-decoration: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .alert {
   background: var(--surface-2);
@@ -236,6 +256,7 @@ footer {
   <nav aria-label="Main">
     <a href="/" class="{{if eq .Page "dashboard"}}active{{end}}">Overview</a>
     <a href="/transactions" class="{{if eq .Page "transactions"}}active{{end}}">Transactions</a>
+    <a href="/reports" class="{{if eq .Page "reports"}}active{{end}}">Reports</a>
     <a href="/friends" class="{{if eq .Page "friends"}}active{{end}}">Friends</a>
     <form class="theme-switch" method="post" action="/theme" aria-label="Theme">
       <input type="hidden" name="next" value="{{.NextPath}}">
@@ -258,9 +279,20 @@ footer {
 
 const dashboardPage = `{{define "content"}}
 <main>
-  <h1>{{.MonthLabel}}</h1>
-  <p class="sub">A read-only view of your synced finmgmt database.</p>
+  <div class="page-head">
+    <div>
+      <h1>{{.MonthLabel}}</h1>
+      <p class="sub">A read-only view of your synced finmgmt database.</p>
+    </div>
+    <form class="month-picker" method="get" action="/" aria-label="Choose month">
+      <a href="/?month={{.PrevMonth}}" aria-label="Previous month">Prev</a>
+      <input type="month" name="month" value="{{.Month}}" placeholder="YYYY-MM" aria-label="Month">
+      <button class="btn" type="submit">Show</button>
+      <a href="/?month={{.NextMonth}}" aria-label="Next month">Next</a>
+    </form>
+  </div>
 
+  {{if .MonthError}}<div class="alert">{{.MonthError}}</div>{{end}}
   {{if eq .Meta.Revision 0}}
   <div class="alert">No snapshot has been synced yet. Run <strong>finmgmt sync</strong> from your computer to publish your data.</div>
   {{end}}
@@ -357,7 +389,7 @@ const dashboardPage = `{{define "content"}}
           </tbody>
         </table>
         </div>
-        {{else}}<p class="empty">No transactions this month yet.</p>{{end}}
+        {{else}}<p class="empty">No transactions yet.</p>{{end}}
       </section>
 
       <section class="card panel">
@@ -492,6 +524,109 @@ const transactionsPage = `{{define "content"}}
     </div>
     {{else}}<p class="empty">No transactions match those filters.</p>{{end}}
   </section>
+</main>
+{{end}}`
+
+const reportsPage = `{{define "content"}}
+<main>
+  <div class="page-head">
+    <div>
+      <h1>Yearly reports</h1>
+      <p class="sub">Annual summaries and downloadable PDF reports.</p>
+    </div>
+  </div>
+
+  {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
+
+  <div class="report-controls">
+    <form class="month-picker" method="get" action="/reports" aria-label="Choose year">
+      <a href="/reports?year={{.PrevYear}}" aria-label="Previous year">Prev</a>
+      <input type="number" name="year" value="{{.Year}}" min="1900" max="9999" inputmode="numeric" aria-label="Year">
+      <button class="btn" type="submit">Show</button>
+      <a href="/reports?year={{.NextYear}}" aria-label="Next year">Next</a>
+    </form>
+    <a class="btn" href="/reports/yearly.pdf?year={{.Year}}" download>Download {{.Year}} PDF</a>
+  </div>
+
+  <section class="cards four" aria-label="{{.Year}} summary">
+    <div class="card">
+      <p class="eyebrow">Income · {{.Year}}</p>
+      <div class="metric small pos">{{.Income}}</div>
+      <p class="note">Money in this year</p>
+    </div>
+    <div class="card">
+      <p class="eyebrow">Expenses · {{.Year}}</p>
+      <div class="metric small">{{.Expenses}}</div>
+      <p class="note">Money out this year</p>
+    </div>
+    <div class="card">
+      <p class="eyebrow">Net · {{.Year}}</p>
+      <div class="metric small {{.NetClass}}">{{.Net}}</div>
+      <p class="note">{{if .HasIncome}}Savings {{.SavingsRate}}% of income{{else}}No income recorded{{end}}</p>
+    </div>
+    <div class="card hero">
+      <p class="eyebrow">Net worth</p>
+      <div class="metric small">{{.NetWorth}}</div>
+      <p class="note">Assets {{.Assets}} · Liabilities {{.Liabilities}}</p>
+    </div>
+  </section>
+
+  <section class="card panel">
+    <div class="panel-head">
+      <h2>Monthly breakdown</h2>
+      <span class="muted">{{.Year}} · 12 months</span>
+    </div>
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr><th>Month</th><th class="num">Income</th><th class="num">Expenses</th><th class="num">Net</th><th class="num">Savings</th><th class="num">Download</th></tr></thead>
+      <tbody>
+      {{range .Months}}
+        <tr>
+          <td><a href="/?month={{.Month}}">{{.Label}}</a></td>
+          <td class="num pos">{{.Income}}</td>
+          <td class="num">{{.Expenses}}</td>
+          <td class="num {{.NetClass}}">{{.Net}}</td>
+          <td class="num muted">{{.Savings}}</td>
+          <td class="num"><a class="table-link" href="/reports/monthly.pdf?month={{.Month}}" download aria-label="Download {{.Label}} {{$.Year}} PDF">PDF</a></td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="card panel">
+      <div class="panel-head">
+        <h2>Spending by category</h2>
+        <span class="muted">{{.Year}}</span>
+      </div>
+      {{if .Spending}}
+        {{range .Spending}}
+        <div class="bar-row">
+          <span>{{.Name}}</span>
+          <progress max="100" value="{{.Width}}" aria-label="{{.Name}} share"></progress>
+          <span><strong>{{.Total}}</strong> <span class="muted">{{.Share}}</span></span>
+        </div>
+        {{end}}
+      {{else}}<p class="empty">No spending recorded this year.</p>{{end}}
+    </section>
+    <section class="card panel">
+      <div class="panel-head">
+        <h2>Income by category</h2>
+        <span class="muted">{{.Year}}</span>
+      </div>
+      {{if .IncomeCats}}
+        {{range .IncomeCats}}
+        <div class="bar-row">
+          <span>{{.Name}}</span>
+          <progress max="100" value="{{.Width}}" aria-label="{{.Name}} share"></progress>
+          <span><strong>{{.Total}}</strong> <span class="muted">{{.Share}}</span></span>
+        </div>
+        {{end}}
+      {{else}}<p class="empty">No income recorded this year.</p>{{end}}
+    </section>
+  </div>
 </main>
 {{end}}`
 

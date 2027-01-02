@@ -712,8 +712,17 @@ func TestReportForecastImportExportCommands(t *testing.T) {
 	wantErr(t, err, "is after")
 	_, err = run(t, "report", "-month", "bad")
 	wantErr(t, err, "invalid month")
-	_, err = run(t, "report", "-year", "2027", "-pdf", pdf)
-	wantErr(t, err, "single month")
+	annual := filepath.Join(t.TempDir(), "annual.pdf")
+	out, err = run(t, "report", "-year", "2027", "-pdf", annual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, out, "Wrote PDF report for 2027")
+	if fi, err := os.Stat(annual); err != nil || fi.Size() == 0 {
+		t.Errorf("annual PDF not written: %v", err)
+	}
+	_, err = run(t, "report", "-from", "2027-01", "-to", "2027-03", "-pdf", annual)
+	wantErr(t, err, "-pdf supports")
 	_, err = run(t, "report", "-from", "bad", "-to", "2027-03")
 	wantErr(t, err, "invalid month")
 	_, err = run(t, "report", "-from", "2027-01", "-to", "bad")
@@ -1156,7 +1165,12 @@ func TestRecurringIncomeCommands(t *testing.T) {
 	_, err = run(t, "bill", "edit", "1", "-in", "-out")
 	wantErr(t, err, "cannot be used together")
 
-	// Forecast nets recurring income against bills.
+	// Forecast nets recurring income against bills. Deactivate the monthly
+	// salary first so its next occurrence cannot fall inside the 30-day window
+	// depending on the calendar date the tests run.
+	if _, err := run(t, "bill", "toggle", "1"); err != nil {
+		t.Fatal(err)
+	}
 	today := time.Now().Format("2006-01-02")
 	if _, err := run(t, "bill", "add", "-name", "Bonus", "-amount", "1000", "-due", today, "-account", "Cash", "-in"); err != nil {
 		t.Fatal(err)

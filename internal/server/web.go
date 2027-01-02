@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aurghya-0/finmgmt/internal/model"
 	"github.com/aurghya-0/finmgmt/internal/money"
+	"github.com/aurghya-0/finmgmt/internal/pdfreport"
 	"github.com/aurghya-0/finmgmt/internal/store"
 	"github.com/aurghya-0/finmgmt/internal/syncapi"
 )
@@ -18,6 +20,7 @@ import (
 type webTemplates struct {
 	dashboard    *template.Template
 	transactions *template.Template
+	reports      *template.Template
 	friends      *template.Template
 	login        *template.Template
 }
@@ -31,6 +34,7 @@ func parseWebTemplates() (webTemplates, error) {
 	}{
 		{&t.dashboard, "dashboard", dashboardPage},
 		{&t.transactions, "transactions", transactionsPage},
+		{&t.reports, "reports", reportsPage},
 		{&t.friends, "friends", friendsPage},
 		{&t.login, "login", loginPage},
 	}
@@ -124,6 +128,9 @@ type dashboardData struct {
 	baseData
 	Month            string
 	MonthLabel       string
+	MonthError       string
+	PrevMonth        string
+	NextMonth        string
 	NetWorth         string
 	Assets           string
 	Liabilities      string
@@ -174,6 +181,36 @@ type filterAccount struct {
 	ID       string
 	Name     string
 	Selected bool
+}
+
+type reportMonthRow struct {
+	Month    string
+	Label    string
+	Income   string
+	Expenses string
+	Net      string
+	NetClass string
+	Savings  string
+}
+
+type reportsData struct {
+	baseData
+	Year        string
+	PrevYear    string
+	NextYear    string
+	Error       string
+	Income      string
+	Expenses    string
+	Net         string
+	NetClass    string
+	SavingsRate int
+	HasIncome   bool
+	NetWorth    string
+	Assets      string
+	Liabilities string
+	Months      []reportMonthRow
+	Spending    []categoryRow
+	IncomeCats  []categoryRow
 }
 
 type friendsData struct {
@@ -268,13 +305,100 @@ func rowForTransaction(date, desc, account, category string, tags []string, amou
 	}
 }
 
+func parseMonthValue(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	t, err := time.Parse("2006-01", raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid month %q (use YYYY-MM)", raw)
+	}
+	return t.Format("2006-01"), nil
+}
+
+func parseYearValue(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) != 4 {
+		return "", fmt.Errorf("invalid year %q (use YYYY)", raw)
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1900 || n > 9999 {
+		return "", fmt.Errorf("invalid year %q (use YYYY)", raw)
+	}
+	return raw, nil
+}
+
+func monthEndDate(month string) string {
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return month
+	}
+	return time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+}
+
+func monthOnlyLabel(month string) string {
+	if t, err := time.Parse("2006-01", month); err == nil {
+		return t.Format("January")
+	}
+	return month
+}
+
+func signedMoney(cents int64, sym string) string {
+	if cents > 0 {
+		return "+" + money.Format(cents, sym)
+	}
+	return money.Format(cents, sym)
+}
+
+func buildCategoryRows(items []model.CategoryTotal, total int64, sym string, limit int) []categoryRow {
+	var max int64
+	for _, it := range items {
+		if it.Total > max {
+			max = it.Total
+		}
+	}
+	var rows []categoryRow
+	for i, it := range items {
+		if limit > 0 && i == limit {
+			break
+		}
+		width := 0
+		if max > 0 {
+			width = int(float64(it.Total) / float64(max) * 100)
+			if width < 2 {
+				width = 2
+			}
+		}
+		share := 0
+		if total > 0 {
+			share = int(float64(it.Total) / float64(total) * 100)
+		}
+		rows = append(rows, categoryRow{
+			Name: it.Category, Total: money.Format(it.Total, sym), Width: width,
+			Share: fmt.Sprintf("%d%%", share),
+		})
+	}
+	return rows
+}
+
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	status := s.Status()
 	now := time.Now()
 	month := now.Format("2006-01")
-	data := dashboardData{baseData: s.base(r, "dashboard", "Overview", r.URL.RequestURI()), Month: month}
-	if label, err := time.Parse("2006-01", month); err == nil {
-		data.MonthLabel = label.Format("January 2006")
+	monthErr := ""
+	if raw := strings.TrimSpace(r.URL.Query().Get("month")); raw != "" {
+		if parsed, err := parseMonthValue(raw); err != nil {
+			monthErr = "Invalid month; showing " + now.Format("January 2006") + "."
+		} else {
+			month = parsed
+		}
+	}
+	monthTime, _ := time.Parse("2006-01", month)
+	data := dashboardData{
+		baseData:   s.base(r, "dashboard", "Overview", r.URL.RequestURI()),
+		Month:      month,
+		MonthLabel: monthTime.Format("January 2006"),
+		MonthError: monthErr,
+		PrevMonth:  monthTime.AddDate(0, -1, 0).Format("2006-01"),
+		NextMonth:  monthTime.AddDate(0, 1, 0).Format("2006-01"),
 	}
 	err := s.queryStore(func(st *store.Store) error {
 		display := st.DisplayCurrency()
@@ -285,7 +409,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		data.MetaUpdated = formatServerTime(status)
 		data.MetaRevision = formatRevision(status)
 
-		assets, liabilities, err := st.NetWorthTotals()
+		assets, liabilities, err := st.NetWorthTotalsAt(monthEndDate(month))
 		if err != nil {
 			return err
 		}
@@ -394,35 +518,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		maxSpend := int64(0)
-		for _, c := range spending {
-			if c.Total > maxSpend {
-				maxSpend = c.Total
-			}
-		}
-		for i, c := range spending {
-			if i == 6 {
-				break
-			}
-			share := 0
-			if summary.Expense > 0 {
-				share = int(float64(c.Total) / float64(summary.Expense) * 100)
-			}
-			data.Spending = append(data.Spending, categoryRow{
-				Name: c.Category, Total: money.Format(c.Total, sym),
-				Width: func() int {
-					if maxSpend == 0 {
-						return 0
-					}
-					w := int(float64(c.Total) / float64(maxSpend) * 100)
-					if w < 2 {
-						w = 2
-					}
-					return w
-				}(),
-				Share: fmt.Sprintf("%d%%", share),
-			})
-		}
+		data.Spending = buildCategoryRows(spending, summary.Expense, sym, 6)
 
 		budgets, err := st.Budgets(month)
 		if err != nil {
@@ -489,7 +585,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		data.Payable = money.Format(friends.Payable, sym)
 		data.FriendsNet = money.Format(friends.Net(), sym)
 
-		recent, err := st.Transactions(store.TransactionFilter{Limit: 12})
+		recent, err := st.Transactions(store.TransactionFilter{Limit: 5})
 		if err != nil {
 			return err
 		}
@@ -514,6 +610,164 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renderPage(w, http.StatusOK, s.webTemplate.dashboard, data)
+}
+
+func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
+	status := s.Status()
+	now := time.Now()
+	year := now.Format("2006")
+	reportErr := ""
+	if raw := strings.TrimSpace(r.URL.Query().Get("year")); raw != "" {
+		if parsed, err := parseYearValue(raw); err != nil {
+			reportErr = "Invalid year; showing " + year + "."
+		} else {
+			year = parsed
+		}
+	}
+	yearNum, _ := strconv.Atoi(year)
+	data := reportsData{
+		baseData: s.base(r, "reports", "Yearly reports", r.URL.RequestURI()),
+		Year:     year,
+		PrevYear: strconv.Itoa(yearNum - 1),
+		NextYear: strconv.Itoa(yearNum + 1),
+		Error:    reportErr,
+	}
+	err := s.queryStore(func(st *store.Store) error {
+		display := st.DisplayCurrency()
+		sym := money.Symbol(display)
+		data.Currency = display
+		data.Symbol = sym
+		data.Meta = status
+		data.MetaUpdated = formatServerTime(status)
+		data.MetaRevision = formatRevision(status)
+
+		months, err := st.MonthlyTotals(12, year+"-12")
+		if err != nil {
+			return err
+		}
+		var total model.MonthSummary
+		for _, m := range months {
+			total.Income += m.Income
+			total.Expense += m.Expense
+			net := m.Net()
+			row := reportMonthRow{
+				Month: m.Month, Label: monthOnlyLabel(m.Month),
+				Income: money.Format(m.Income, sym), Expenses: money.Format(m.Expense, sym),
+				Net: signedMoney(net, sym), Savings: "-",
+			}
+			if net > 0 {
+				row.NetClass = "pos"
+			} else if net < 0 {
+				row.NetClass = "neg"
+			}
+			if m.Income > 0 {
+				row.Savings = fmt.Sprintf("%d%%", int(float64(net)/float64(m.Income)*100))
+			}
+			data.Months = append(data.Months, row)
+		}
+		data.Income = money.Format(total.Income, sym)
+		data.Expenses = money.Format(total.Expense, sym)
+		data.HasIncome = total.Income > 0
+		net := total.Net()
+		data.Net = signedMoney(net, sym)
+		if net > 0 {
+			data.NetClass = "pos"
+		} else if net < 0 {
+			data.NetClass = "neg"
+		}
+		if total.Income > 0 {
+			data.SavingsRate = int(float64(net) / float64(total.Income) * 100)
+		}
+
+		assets, liabilities, err := st.NetWorthTotalsAt(year + "-12-31")
+		if err != nil {
+			return err
+		}
+		data.Assets = money.Format(assets, sym)
+		data.Liabilities = money.Format(liabilities, sym)
+		data.NetWorth = money.Format(assets-liabilities, sym)
+
+		spending, err := st.CategoryBreakdownYear(year, "out")
+		if err != nil {
+			return err
+		}
+		data.Spending = buildCategoryRows(spending, total.Expense, sym, 0)
+		income, err := st.CategoryBreakdownYear(year, "in")
+		if err != nil {
+			return err
+		}
+		data.IncomeCats = buildCategoryRows(income, total.Income, sym, 0)
+		return nil
+	})
+	if err != nil {
+		s.logger.Printf("web reports: %v", err)
+		http.Error(w, "could not load reports", http.StatusInternalServerError)
+		return
+	}
+	renderPage(w, http.StatusOK, s.webTemplate.reports, data)
+}
+
+func writeReportPDF(w http.ResponseWriter, filename string, data []byte) {
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleMonthlyReportPDF(w http.ResponseWriter, r *http.Request) {
+	month := strings.TrimSpace(r.URL.Query().Get("month"))
+	if month == "" {
+		month = time.Now().Format("2006-01")
+	}
+	parsed, err := parseMonthValue(month)
+	if err != nil {
+		http.Error(w, "invalid month (use YYYY-MM)", http.StatusBadRequest)
+		return
+	}
+	var data []byte
+	err = s.queryStore(func(st *store.Store) error {
+		rep, err := pdfreport.Build(st, parsed, time.Now())
+		if err != nil {
+			return err
+		}
+		data, err = pdfreport.Render(rep)
+		return err
+	})
+	if err != nil {
+		s.logger.Printf("web monthly report PDF: %v", err)
+		http.Error(w, "could not build report", http.StatusInternalServerError)
+		return
+	}
+	writeReportPDF(w, "finmgmt-"+parsed+".pdf", data)
+}
+
+func (s *Server) handleYearlyReportPDF(w http.ResponseWriter, r *http.Request) {
+	year := strings.TrimSpace(r.URL.Query().Get("year"))
+	if year == "" {
+		year = time.Now().Format("2006")
+	}
+	parsed, err := parseYearValue(year)
+	if err != nil {
+		http.Error(w, "invalid year (use YYYY)", http.StatusBadRequest)
+		return
+	}
+	var data []byte
+	err = s.queryStore(func(st *store.Store) error {
+		rep, err := pdfreport.BuildYear(st, parsed, time.Now())
+		if err != nil {
+			return err
+		}
+		data, err = pdfreport.Render(rep)
+		return err
+	})
+	if err != nil {
+		s.logger.Printf("web yearly report PDF: %v", err)
+		http.Error(w, "could not build report", http.StatusInternalServerError)
+		return
+	}
+	writeReportPDF(w, "finmgmt-"+parsed+".pdf", data)
 }
 
 func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {

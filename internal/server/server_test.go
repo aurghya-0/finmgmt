@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -786,5 +787,137 @@ func TestThemeSwitchCookie(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("invalid theme status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestDashboardRecentLimitAndMonthSelection(t *testing.T) {
+	_, ts := testServer(t, testToken)
+	s, _ := newLocalStore(t)
+	for i := 1; i <= 7; i++ {
+		addTx(t, s, fmt.Sprintf("Recent %d", i), fmt.Sprintf("2027-%02d-01", i), int64(i)*100, "out")
+	}
+	addTx(t, s, "March salary", "2027-03-05", 200000, "in")
+	if st := pushLocal(t, s, ts.URL, 0, false); st.Revision != 1 {
+		t.Fatalf("push failed: %+v", st)
+	}
+
+	resp := doReq(t, http.MethodGet, ts.URL+"/?month=2027-03", nil, authHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard month = %d", resp.StatusCode)
+	}
+	body := html.UnescapeString(readBody(t, resp))
+	for _, want := range []string{
+		`<input type="month" name="month" value="2027-03"`,
+		`href="/?month=2027-02"`,
+		`href="/?month=2027-04"`,
+		"March 2027", "$2,000.00", "$3.00",
+		"Recent 7", "Recent 6", "Recent 5", "Recent 4", "March salary",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dashboard missing %q", want)
+		}
+	}
+	// Recent transactions are limited to the newest five.
+	for _, unwanted := range []string{"Recent 1", "Recent 2", "Recent 3"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("dashboard should not show %q after limit 5", unwanted)
+		}
+	}
+
+	resp = doReq(t, http.MethodGet, ts.URL+"/?month=bad", nil, authHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("invalid month dashboard = %d", resp.StatusCode)
+	}
+	body = html.UnescapeString(readBody(t, resp))
+	if !strings.Contains(body, "Invalid month") {
+		t.Error("invalid month alert missing")
+	}
+}
+
+func TestReportsPageAndPDFDownloads(t *testing.T) {
+	_, ts := testServer(t, testToken)
+	s, _ := newLocalStore(t)
+	addTx(t, s, "Salary Jan", "2027-01-01", 320000, "in")
+	addTx(t, s, "Rent Jan", "2027-01-02", 120000, "out")
+	addTx(t, s, "Coffee Feb", "2027-02-03", 450, "out")
+	addTx(t, s, "Old expense", "2026-12-31", 5000, "out")
+	if st := pushLocal(t, s, ts.URL, 0, false); st.Revision != 1 {
+		t.Fatalf("push failed: %+v", st)
+	}
+
+	resp := doReq(t, http.MethodGet, ts.URL+"/reports?year=2027", nil, authHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reports page = %d", resp.StatusCode)
+	}
+	body := html.UnescapeString(readBody(t, resp))
+	for _, want := range []string{
+		"Yearly reports", "Monthly breakdown", "January", "February",
+		"Download 2027 PDF", "/reports/yearly.pdf?year=2027",
+		"/reports/monthly.pdf?month=2027-01",
+		"/?month=2027-01",
+		"Spending by category", "Income by category",
+		"$3,200.00", "$1,204.50", "+$1,995.50",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("reports page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "ZgotmplZ") || strings.Contains(body, "zgotmplz") {
+		t.Error("reports page contains sanitized template placeholder")
+	}
+
+	resp = doReq(t, http.MethodGet, ts.URL+"/reports?year=bad", nil, authHeader())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("invalid year page = %d", resp.StatusCode)
+	}
+	if body := html.UnescapeString(readBody(t, resp)); !strings.Contains(body, "Invalid year") {
+		t.Error("invalid year alert missing")
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	unauth, err := noRedirect.Get(ts.URL + "/reports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusSeeOther || !strings.HasPrefix(unauth.Header.Get("Location"), "/login?next=") {
+		t.Errorf("unauthenticated reports = %d Location=%q", unauth.StatusCode, unauth.Header.Get("Location"))
+	}
+
+	for _, tc := range []struct {
+		path     string
+		filename string
+	}{
+		{"/reports/monthly.pdf?month=2027-01", "finmgmt-2027-01.pdf"},
+		{"/reports/yearly.pdf?year=2027", "finmgmt-2027.pdf"},
+	} {
+		resp = doReq(t, http.MethodGet, ts.URL+tc.path, nil, authHeader())
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Fatalf("%s = %d: %s", tc.path, resp.StatusCode, body)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/pdf" {
+			t.Errorf("%s content type = %q, want application/pdf", tc.path, ct)
+		}
+		if cd := resp.Header.Get("Content-Disposition"); cd != `attachment; filename="`+tc.filename+`"` {
+			t.Errorf("%s disposition = %q", tc.path, cd)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s cache control = %q", tc.path, cc)
+		}
+		pdf, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !bytes.HasPrefix(pdf, []byte("%PDF-1.")) || !bytes.Contains(pdf, []byte("%%EOF")) {
+			t.Errorf("%s is not a complete PDF", tc.path)
+		}
+	}
+
+	for _, bad := range []string{"/reports/monthly.pdf?month=bad", "/reports/yearly.pdf?year=bad"} {
+		resp = doReq(t, http.MethodGet, ts.URL+bad, nil, authHeader())
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", bad, resp.StatusCode)
+		}
 	}
 }

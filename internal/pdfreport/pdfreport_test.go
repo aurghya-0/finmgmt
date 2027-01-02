@@ -362,3 +362,50 @@ func TestGoldenReport(t *testing.T) {
 		t.Errorf("PDF report differs from golden %s (regenerate with UPDATE_GOLDEN=1 go test ./internal/pdfreport -run TestGoldenReport)", golden)
 	}
 }
+
+func TestBuildYearAndRender(t *testing.T) {
+	s := testStore(t)
+	fixture(t, s)
+	when := time.Date(2026, 12, 31, 9, 30, 0, 0, time.UTC)
+	rep, err := BuildYear(s, "2026", when)
+	if err != nil {
+		t.Fatalf("build year: %v", err)
+	}
+	if rep.Year != "2026" || rep.Month != "" {
+		t.Errorf("metadata = year %q month %q", rep.Year, rep.Month)
+	}
+	if rep.Summary.Income != 3000_00 || rep.Summary.Expense != 134_00 {
+		t.Errorf("annual summary = %+v, want income 3000.00 expense 134.00", rep.Summary)
+	}
+	if len(rep.Months) != 12 || rep.Months[11].Month != "2026-12" || rep.Months[10].Expense != 99_00 {
+		t.Errorf("annual months = %+v", rep.Months)
+	}
+	if len(rep.Expenses) != 2 || rep.Expenses[0].Category != "Groceries" || rep.Expenses[0].Total != 124_00 {
+		t.Errorf("annual expenses = %+v, want Groceries 124.00 first", rep.Expenses)
+	}
+	if want := int64(1000_00 + 3000_00 - 25_00 - 10_00 - 99_00); rep.NetWorth != want {
+		t.Errorf("annual net worth = %d, want %d", rep.NetWorth, want)
+	}
+	data, err := Render(rep)
+	if err != nil {
+		t.Fatalf("render year: %v", err)
+	}
+	if !bytes.HasPrefix(data, []byte("%PDF-1.")) || !bytes.Contains(data, []byte("%%EOF")) {
+		t.Fatal("annual report is not a complete PDF")
+	}
+	if pageCount(data) < 1 {
+		t.Error("annual PDF has no pages")
+	}
+	path := filepath.Join(t.TempDir(), "annual", "2026.pdf")
+	if err := WriteYear(s, "2026", path); err != nil {
+		t.Fatalf("write year: %v", err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
+		t.Errorf("written annual PDF missing: %v", err)
+	}
+	for _, bad := range []string{"", "26", "2026-01", "abcd", "1800"} {
+		if _, err := BuildYear(s, bad, when); err == nil {
+			t.Errorf("BuildYear(%q) succeeded, want error", bad)
+		}
+	}
+}

@@ -214,7 +214,7 @@ Usage:
   finmgmt filter rm "Coffee"
 
   finmgmt report [-month 2027-01] [-trend 6] [-pdf report.pdf]
-  finmgmt report -year 2027
+  finmgmt report -year 2027 -pdf annual.pdf
   finmgmt report -from 2027-01 -to 2027-06
   finmgmt forecast [-days 30]      projected balance after upcoming bills
 
